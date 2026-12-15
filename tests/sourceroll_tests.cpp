@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QSaveFile>
 #include <QBuffer>
+#include <QClipboard>
 #include <QQmlComponent>
 #include <QJsonDocument>
 #include <QQmlApplicationEngine>
@@ -50,9 +51,9 @@ public:
         for (const auto &value : sources) {
             const auto source = value.toMap(); const bool on = source["enabled"].toBool();
             video.append(QVariantMap{{"id", source["id"]}, {"kind", source["kind"]}, {"name", source["name"]}, {"enabled", on}, {"previewState", on ? "live" : "inactive"},
-                {"previewError", ""}, {"selected", true}, {"selecting", false}, {"recording", recording && on}});
+                {"previewError", source["id"] == "camera" ? previewError : QString()}, {"selected", true}, {"selecting", false}, {"recording", recording && on}});
         }
-        return {{"state", recording ? "recording" : "preview"}, {"recording", recording}, {"preview", true}, {"videoSources", video}, {"screenSelecting", selecting}, {"elapsedSeconds", 83}, {"bytes", 155000000}, {"peakDb", -18}, {"error", ""}, {"warning", warning}, {"displayWarning", displayWarning}, {"output", "/Videos/Sourceroll/take-demo"}};
+        return {{"state", recording ? "recording" : "preview"}, {"recording", recording}, {"preview", true}, {"videoSources", video}, {"screenSelecting", selecting}, {"elapsedSeconds", 83}, {"bytes", 155000000}, {"peakDb", -18}, {"error", error}, {"warning", warning}, {"displayWarning", displayWarning}, {"output", "/Videos/Sourceroll/take-demo"}};
     }
     double peakDb() const { return -18; }
     QVariantMap source(const QString &id) const { for (const auto &value : sources) if (value.toMap()["id"] == id) return value.toMap(); return {}; }
@@ -61,6 +62,7 @@ public:
     Q_INVOKABLE void toggle() { recording = !recording; emit statusChanged(); }
     Q_INVOKABLE void stop() { recording = false; emit statusChanged(); }
     Q_INVOKABLE void openFolder() {}
+    Q_INVOKABLE void copyText(const QString &text) { copied = text; }
     Q_INVOKABLE void refreshDevices() {}
     Q_INVOKABLE void rescanCameras() { ++rescans; }
     Q_INVOKABLE bool recoverSession() { return true; }
@@ -90,7 +92,7 @@ public:
         return false;
     }
     bool recording = false, selecting = false;
-    QString warning, displayWarning, monitorLayout;
+    QString warning, displayWarning, monitorLayout, error, previewError, copied;
     QStringList chosen;
     int rescans = 0;
     QVariantList sources{
@@ -1248,6 +1250,8 @@ while True: time.sleep(.05)
         QTRY_VERIFY(item("name-screen-2")->isEnabled());
         press("remove-screen-2");
         QTRY_VERIFY(!item("monitor-screen-2")); QVERIFY(backend.settings()["videoSources"].toList().size() == 2);
+        QVERIFY(QMetaObject::invokeMethod(&backend, "copyText", Q_ARG(QString, "Camera preview failed. <full log>")));
+        QCOMPARE(QGuiApplication::clipboard()->text(), "Camera preview failed. <full log>");
         window->setProperty("allowQuit", true); QVERIFY(window->close());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
@@ -1368,6 +1372,22 @@ while True: time.sleep(.05)
         QCOMPARE(displayWarning->property("text").toString(), backend.displayWarning);
         backend.displayWarning.clear(); backend.warning.clear(); emit backend.statusChanged();
         QTRY_VERIFY(!displayWarning->isVisible()); QTRY_VERIFY(!captureWarning->isVisible());
+        // A long error is cut to four lines, and its copy button still copies all of it.
+        auto copyError = item("copyError"); QVERIFY(copyError); QVERIFY(!copyError->isVisible());
+        backend.error = "Camera preview failed. " + QString("Option rejected by this FFmpeg; move it before the file it belongs to. ").repeated(30);
+        emit backend.statusChanged();
+        QTRY_VERIFY(copyError->isVisible()); QTRY_VERIFY(item("errorText")->property("truncated").toBool());
+        click(copyError);
+        QCOMPARE(backend.copied, backend.error);
+        QCOMPARE(copyError->property("text").toString(), "Copied");
+        QTRY_COMPARE_WITH_TIMEOUT(copyError->property("text").toString(), QString("Copy"), 3000);
+        backend.previewError = "Screen preview stopped. The decoder exited.";
+        emit backend.statusChanged();
+        QTRY_VERIFY(item("copyPreviewError-camera")->isVisible());
+        press("copyPreviewError-camera");
+        QCOMPARE(backend.copied, backend.previewError);
+        backend.error.clear(); backend.previewError.clear(); emit backend.statusChanged();
+        QTRY_VERIFY(!copyError->isVisible()); QTRY_VERIFY(!item("copyPreviewError-camera")->isVisible());
         QTest::keyClick(window, Qt::Key_Space); QTRY_VERIFY(!backend.recording);
         auto screenshot = window->grabWindow(); QVERIFY(!screenshot.isNull());
         QString path = qEnvironmentVariable("SOURCE_RECORD_SCREENSHOT");

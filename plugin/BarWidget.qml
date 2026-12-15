@@ -69,6 +69,8 @@ Ui.BarWidget {
     // A screen or camera. The model picks the command the running recorder understands.
     function setVideoSource(source, enabled) { const command = Model.switchCommand(source, enabled); if (command) run(command) }
     function chooseScreen(source) { const command = Model.chooseCommand(source); if (command) run(command) }
+    // The text reaches wl-copy as one argument, never through a shell.
+    function copyText(text) { Quickshell.execDetached(["wl-copy", "--", String(text)]) }
     Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
     Socket {
         id: previewSocket

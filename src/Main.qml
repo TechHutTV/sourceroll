@@ -137,6 +137,18 @@ ApplicationWindow {
             opacity: control.enabled ? 1 : 0.5
         }
     }
+    // Copies a whole message, including any part its label cuts off.
+    component CopyButton: RecordButton {
+        id: copyButton
+        property string message
+        Layout.alignment: Qt.AlignTop
+        // As wide as its longer label, so the message beside it does not rewrap when it changes.
+        implicitWidth: Math.ceil(Math.max(copyMetrics.advanceWidth(qsTr("Copy")), copyMetrics.advanceWidth(qsTr("Copied")))) + 24
+        text: copiedTimer.running ? qsTr("Copied") : qsTr("Copy")
+        onClicked: { backend.copyText(message); copiedTimer.restart() }
+        FontMetrics { id: copyMetrics; font: copyButton.font }
+        Timer { id: copiedTimer; interval: 1500 }
+    }
 
     component RecordCombo: ComboBox {
         id: control
@@ -477,11 +489,15 @@ ApplicationWindow {
                                     selected: section.source.encoding === "h264" ? 1 : 0
                                     onActivated: backend.setSourceSetting(section.source.id, "encoding", currentIndex === 0 ? "original" : "h264")
                                 }
-                                PlainLabel {
-                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 8
                                     visible: !!section.live.previewError
-                                    text: section.live.previewError || ""
-                                    color: theme.accent; font.pixelSize: theme.style.fontSize - 1
+                                    PlainLabel {
+                                        Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; wrapMode: Text.Wrap
+                                        text: section.live.previewError || ""
+                                        color: theme.accent; font.pixelSize: theme.style.fontSize - 1
+                                    }
+                                    CopyButton { objectName: "copyPreviewError-" + section.source.id; message: section.live.previewError || "" }
                                 }
                             }
                         }
@@ -525,9 +541,13 @@ ApplicationWindow {
                 }
             }
             Rectangle {
-                visible: !!win.state.error; Layout.fillWidth: true; implicitHeight: errorText.implicitHeight + 20
+                visible: !!win.state.error; Layout.fillWidth: true; implicitHeight: errorRow.implicitHeight + 20
                 color: Qt.tint(theme.colors.background, Qt.alpha(theme.colors.urgent, 0.12)); radius: theme.radius
-                PlainLabel { id: errorText; anchors.fill: parent; anchors.margins: 10; text: win.state.error || ""; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; color: theme.colors.urgent }
+                RowLayout {
+                    id: errorRow; anchors.fill: parent; anchors.margins: 10; spacing: 10
+                    PlainLabel { objectName: "errorText"; Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; text: win.state.error || ""; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; color: theme.colors.urgent }
+                    CopyButton { objectName: "copyError"; message: win.state.error || "" }
+                }
             }
             Caption { objectName: "displayWarning"; text: win.state.displayWarning || ""; visible: text !== ""; wrapMode: Text.Wrap; Layout.fillWidth: true; color: theme.accent }
             Caption { objectName: "captureWarning"; text: win.state.warning || ""; visible: text !== ""; wrapMode: Text.Wrap; Layout.fillWidth: true; color: theme.accent }
