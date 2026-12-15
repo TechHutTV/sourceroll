@@ -75,6 +75,7 @@ private:
     void timestamp(const QString &entry, qint64 monoUs, qint64 realUs);
     void poll();
     void save();
+    bool writeMetadata(const char *name, const QJsonObject &object);
     void validateNext();
     void probeFinished(int code);
     void complete();
@@ -94,6 +95,7 @@ private:
     QProcess m_audio[2], m_probe;
     QByteArray m_audioLines[2], m_audioLog[2];
     QJsonObject m_settings, m_manifest;
+    int m_recoveryDirectory = -1;
     QString m_directory, m_state = "idle", m_error, m_warning;
     // Warnings are kept per topic so one cannot erase another; warning() joins them for display.
     QString m_interruptionWarning, m_monitorWarning, m_timingWarning;
