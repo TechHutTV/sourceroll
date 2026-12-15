@@ -1026,7 +1026,13 @@ while True: time.sleep(.05)
         QVERIFY(session.status()["error"].toString().contains("Camera disconnected"));
         QCOMPARE(session.status()["sources"].toList().size(), 3);
     }
+    void validatesAndRecoversAnInterruptedTake_data() {
+        QTest::addColumn<bool>("moveTake");
+        QTest::newRow("unchanged directory") << false;
+        QTest::newRow("renamed directory") << true;
+    }
     void validatesAndRecoversAnInterruptedTake() {
+        QFETCH(bool, moveTake);
         QTemporaryDir dir;
         const QString video=dir.filePath("fixture.mkv");
         QProcess ffmpeg; ffmpeg.start("ffmpeg",{"-v","error","-f","lavfi","-i","testsrc2=size=64x64:rate=10","-t","0.5","-c:v","libx264",video});
@@ -1035,9 +1041,59 @@ while True: time.sleep(.05)
         QVERIFY(QFile::copy(video,take+"/screen.partial.mkv"));
         QJsonObject manifest{{"schemaVersion",1},{"state","recording"},{"ownerPid",0},{"sources",QJsonArray{QJsonObject{{"id","screen"},{"kind","Video"},{"state","recording"},{"file","screen.partial.mkv"},{"firstMonotonicUs",1000000}}}}};
         write(take+"/session.json",QJsonDocument(manifest).toJson());
-        SessionRecorder recovery; QVERIFY(recovery.recover(dir.path())); QTRY_VERIFY(!recovery.busy());
-        QCOMPARE(recovery.status()["state"].toString(),"saved"); QVERIFY(QFileInfo::exists(take+"/screen.mkv"));
-        QVERIFY(QFileInfo::exists(take+"/timeline.otio"));
+        SessionRecorder recovery; QVERIFY(recovery.recover(dir.path()));
+        const QString recovered = moveTake ? dir.filePath("moved") : take;
+        if (moveTake) {
+            QVERIFY(QDir().rename(take, recovered));
+            QVERIFY(QDir().mkdir(take));
+            write(take+"/session.json", "replacement");
+        }
+        QTRY_VERIFY(!recovery.busy());
+        QCOMPARE(recovery.status()["state"].toString(),"saved");
+        QVERIFY(QFileInfo::exists(recovered+"/screen.mkv"));
+        QVERIFY(QFileInfo::exists(recovered+"/timeline.otio"));
+        QFile checkpoint(recovered+"/session.json");
+        QVERIFY(checkpoint.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(checkpoint.readAll()).object()["state"].toString(), "complete");
+        if (moveTake) {
+            QFile replacement(take+"/session.json");
+            QVERIFY(replacement.open(QIODevice::ReadOnly));
+            QCOMPARE(replacement.readAll(), QByteArray("replacement"));
+            QVERIFY(!QFileInfo::exists(take+"/timeline.otio"));
+        }
+    }
+    void recoverySkipsUntrustedTakes_data() {
+        QTest::addColumn<QString>("untrustedEntry");
+        QTest::newRow("take link") << QString("take");
+        QTest::newRow("manifest link") << QString("session.json");
+        QTest::newRow("timeline link") << QString("timeline.otio");
+        QTest::newRow("group writable take") << QString("permissions");
+    }
+    void recoverySkipsUntrustedTakes() {
+        QFETCH(QString, untrustedEntry);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto take = dir.filePath(untrustedEntry == "take" ? "original" : "take-interrupted");
+        QVERIFY(QDir().mkdir(take));
+        const auto manifest = QJsonDocument(QJsonObject{{"schemaVersion",1},{"state","recording"},
+            {"sources",QJsonArray{QJsonObject{{"file","screen.partial.mkv"},{"kind","Video"}}}}}).toJson();
+        const auto metadata = take+"/session.json";
+        write(metadata, manifest);
+        if (untrustedEntry == "take") QVERIFY(QFile::link(take, dir.filePath("take-link")));
+        else if (untrustedEntry == "permissions")
+            QVERIFY(QFile::setPermissions(take, QFile::permissions(take) | QFile::WriteGroup));
+        else if (untrustedEntry == "session.json") {
+            QVERIFY(QFile::rename(metadata, take+"/manifest"));
+            QVERIFY(QFile::link(take+"/manifest", metadata));
+        } else {
+            write(take+"/note", "keep");
+            QVERIFY(QFile::link(take+"/note", take+"/timeline.otio"));
+        }
+        SessionRecorder recovery;
+        QVERIFY(!recovery.recover(dir.path()));
+        QFile checkpoint(metadata);
+        QVERIFY(checkpoint.open(QIODevice::ReadOnly));
+        QCOMPARE(checkpoint.readAll(), manifest);
     }
     void validatesModesAndPaths() {
         auto s = settings(); QString error;
