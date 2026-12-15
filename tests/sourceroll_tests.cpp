@@ -1059,6 +1059,19 @@ while True: time.sleep(.05)
         QCOMPARE(args.count("/dev/video0"), 1);
         QCOMPARE(args[args.indexOf("-vf") + 1], "fps=30,scale=640:-2");
     }
+    void installedFfmpegAcceptsCameraOptions() {
+        // FFmpeg checks every option against its file before opening the device,
+        // so a camera that is not there still shows an option it would refuse.
+        QTemporaryDir dir; auto source = camera(); source["device"] = dir.filePath("missing-camera");
+        for (const bool recording : {false, true}) {
+            QProcess ffmpeg; ffmpeg.setProcessChannelMode(QProcess::MergedChannels);
+            ffmpeg.start("ffmpeg", CameraFeed::arguments(source, recording ? dir.filePath("a.mkv") : QString(), recording));
+            QVERIFY(ffmpeg.waitForFinished(10000));
+            const QString log = QString::fromUtf8(ffmpeg.readAll());
+            QVERIFY2(log.contains("No such file or directory"), qPrintable(log));
+            QVERIFY2(!log.contains("Error parsing options"), qPrintable(log));
+        }
+    }
     void silentRecordingHasNoAudioInput() {
         auto args = CameraFeed::arguments(camera(), "/tmp/a.mkv", true);
         QVERIFY(!args.contains("pulse")); QVERIFY(!args.contains("1:a:0"));

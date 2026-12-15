@@ -41,8 +41,9 @@ CameraFeed::~CameraFeed() { stop(); }
 QStringList CameraFeed::arguments(const QJsonObject &source, const QString &output, bool recording) {
     const QString mode = source["mode"].toString();
     const QString size = mode.section('@', 0, 0), rate = mode.section('@', 1).section(':', 0, 0), format = mode.section(':', 1);
+    // No -thread_queue_size: FFmpeg 9 accepts it only on outputs and refuses to open the camera with it.
     QStringList args{"-hide_banner", "-nostats", "-loglevel", "info", "-stats_period", "0.5", "-progress", "pipe:2", "-n",
-        "-thread_queue_size", "512", "-f", "v4l2", "-input_format", format, "-video_size", size, "-framerate", rate, "-i", source["device"].toString()};
+        "-f", "v4l2", "-input_format", format, "-video_size", size, "-framerate", rate, "-i", source["device"].toString()};
     if (recording) {
         args.insert(1, "-debug_ts");
         args.insert(args.indexOf("-f"), "-timestamps");
