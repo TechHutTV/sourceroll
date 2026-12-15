@@ -8,6 +8,7 @@ root = pathlib.Path(__file__).resolve().parents[1]
 model = (root / 'plugin/Model.js').read_text().replace('.pragma library', '')
 qml = '\n'.join(p.read_text() for p in (root / 'plugin').glob('*.qml'))
 assert 'retainWhileLoading: true' in qml, 'Live preview must retain its previous frame during image loading'
+assert 'Quickshell.execDetached(["wl-copy", "--", String(text)])' in qml, 'Copied text must reach wl-copy as one argument, never through a shell'
 for text_item in re.findall(r'\bText\s*\{([^{}]*)', qml):
     assert 'textFormat: Text.PlainText' in text_item, 'Plugin text must never auto-render markup'
 script = model + r'''

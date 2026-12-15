@@ -20,5 +20,7 @@
   "preview.screen.waiting": "Waiting for screen preview…",
   "preview.screen.idle": "Choose a screen/window to preview",
   "choose.screen.action": "Choose screen/window",
-  "preview.none": "No screen or camera is switched on"
+  "preview.none": "No screen or camera is switched on",
+  "copy": "Copy",
+  "copied": "Copied"
 }
