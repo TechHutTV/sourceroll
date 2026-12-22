@@ -1,6 +1,6 @@
 # Builds this checkout, for development. aur/PKGBUILD is the recipe published on the AUR.
 pkgname=sourceroll
-pkgver=0.6.0
+pkgver=0.6.1
 pkgrel=1
 pkgdesc='Record screen, camera, microphone and desktop audio as separate synchronized takes'
 arch=('x86_64' 'aarch64')
