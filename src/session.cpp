@@ -289,7 +289,9 @@ bool SessionRecorder::start(const QJsonObject &settings, const QHash<QString, QS
     m_epochMono = monotonicUs(); m_epochReal = QDateTime::currentMSecsSinceEpoch() * 1000;
     m_started = m_epochMono;
     const QString name = "take-" + QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss-zzz");
-    if (!QDir(root).mkdir(name)) return fail(tr("Could not create a new session folder."));
+    // Keep new takes recoverable even with umask 0002.
+    if (!QDir(root).mkdir(name, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
+        return fail(tr("Could not create a new session folder."));
     m_directory = QDir(root).filePath(name);
     // Cameras, then screens, then audio: the track order of the editing timeline.
     const auto video = Sources::list(settings);
@@ -583,7 +585,8 @@ bool SessionRecorder::writeMetadata(const char *name, const QJsonObject &object)
     const auto data = QJsonDocument(object).toJson();
     if (m_recoveryDirectory < 0) {
         QSaveFile file(QDir(m_directory).filePath(name));
-        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
+        return file.open(QIODevice::WriteOnly) && file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)
+            && file.write(data) == data.size() && file.commit();
     }
 
     if (!safeMetadataDestination(m_recoveryDirectory, name)) return false;

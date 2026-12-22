@@ -2,6 +2,7 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QBuffer>
 #include <QQmlComponent>
 #include <QJsonDocument>
@@ -12,6 +13,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QDir>
+#include <sys/stat.h>
 #include "backend.h"
 #include "camerafeed.h"
 #include "screenfeed.h"
@@ -140,6 +142,12 @@ private:
     }
     void write(const QString &path, const QByteArray &contents) {
         QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(contents), contents.size());
+    }
+    void createInterruptedTake(const QString &take, const QByteArray &manifest) {
+        QVERIFY(QDir().mkdir(take, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QFile file(take + "/session.json");
+        QVERIFY(file.open(QIODevice::WriteOnly, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(file.write(manifest), manifest.size());
     }
     // Items made by a Repeater are in the visual tree but not the object tree, so findChild misses them.
     static QQuickItem *visualChild(QQuickItem *root, const QString &name) {
@@ -1026,6 +1034,28 @@ while True: time.sleep(.05)
         QVERIFY(session.status()["error"].toString().contains("Camera disconnected"));
         QCOMPARE(session.status()["sources"].toList().size(), 3);
     }
+    void recoversTakeCreatedWithGroupWritableUmask() {
+        QTemporaryDir dir;
+        const auto program = scriptedScreenRecorder(dir, {});
+        QVERIFY(!program.isEmpty());
+        SessionRecorder session(nullptr, program);
+        const auto previousMask = umask(0002);
+        const auto restoreMask = qScopeGuard([previousMask] { umask(previousMask); });
+        QVERIFY(session.start({{"directory", dir.path()}, {"cameraEnabled", false}, {"microphoneEnabled", false},
+                               {"screenEnabled", true}, {"screenTarget", "DP-3"}}));
+        QTRY_COMPARE(session.status()["state"].toString(), "recording");
+        session.stop("Interrupted");
+        QTRY_VERIFY(!session.busy());
+        const auto take = session.status()["output"].toString();
+        for (const auto &path : {take, take + "/session.json", take + "/timeline.otio"}) {
+            QVERIFY2(QFileInfo::exists(path), qPrintable(path));
+            QVERIFY2(!(QFile::permissions(path) & (QFile::WriteGroup | QFile::WriteOther)), qPrintable(path));
+        }
+        SessionRecorder recovery;
+        QVERIFY(recovery.recover(dir.path()));
+        QTRY_VERIFY(!recovery.busy());
+        QCOMPARE(recovery.status()["state"].toString(), "saved");
+    }
     void validatesAndRecoversAnInterruptedTake_data() {
         QTest::addColumn<bool>("moveTake");
         QTest::newRow("unchanged directory") << false;
@@ -1037,10 +1067,10 @@ while True: time.sleep(.05)
         const QString video=dir.filePath("fixture.mkv");
         QProcess ffmpeg; ffmpeg.start("ffmpeg",{"-v","error","-f","lavfi","-i","testsrc2=size=64x64:rate=10","-t","0.5","-c:v","libx264",video});
         QVERIFY(ffmpeg.waitForFinished(5000)); QCOMPARE(ffmpeg.exitCode(),0);
-        QDir(dir.path()).mkdir("take-interrupted"); const QString take=dir.filePath("take-interrupted");
-        QVERIFY(QFile::copy(video,take+"/screen.partial.mkv"));
+        const QString take=dir.filePath("take-interrupted");
         QJsonObject manifest{{"schemaVersion",1},{"state","recording"},{"ownerPid",0},{"sources",QJsonArray{QJsonObject{{"id","screen"},{"kind","Video"},{"state","recording"},{"file","screen.partial.mkv"},{"firstMonotonicUs",1000000}}}}};
-        write(take+"/session.json",QJsonDocument(manifest).toJson());
+        createInterruptedTake(take, QJsonDocument(manifest).toJson());
+        QVERIFY(QFile::copy(video,take+"/screen.partial.mkv"));
         SessionRecorder recovery; QVERIFY(recovery.recover(dir.path()));
         const QString recovered = moveTake ? dir.filePath("moved") : take;
         if (moveTake) {
@@ -1074,11 +1104,10 @@ while True: time.sleep(.05)
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto take = dir.filePath(untrustedEntry == "take" ? "original" : "take-interrupted");
-        QVERIFY(QDir().mkdir(take));
         const auto manifest = QJsonDocument(QJsonObject{{"schemaVersion",1},{"state","recording"},
             {"sources",QJsonArray{QJsonObject{{"file","screen.partial.mkv"},{"kind","Video"}}}}}).toJson();
         const auto metadata = take+"/session.json";
-        write(metadata, manifest);
+        createInterruptedTake(take, manifest);
         if (untrustedEntry == "take") QVERIFY(QFile::link(take, dir.filePath("take-link")));
         else if (untrustedEntry == "permissions")
             QVERIFY(QFile::setPermissions(take, QFile::permissions(take) | QFile::WriteGroup));
