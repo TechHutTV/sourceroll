@@ -10,14 +10,19 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
+#include <QTemporaryFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QUrl>
 #include <QCoreApplication>
 #include <QThread>
+#include <cerrno>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -29,6 +34,21 @@ static QJsonObject range(double start, double duration) { return {{"OTIO_SCHEMA"
 static void finalizeWithParent(QProcess &process) { process.setChildProcessModifier([] { prctl(PR_SET_PDEATHSIG, SIGINT); if (getppid() == 1) _exit(1); }); }
 static QJsonObject videoEntry(const QString &id, const QString &type, const QString &source, const QString &name, const QString &track) {
     return {{"id", id}, {"kind", "Video"}, {"type", type}, {"source", source}, {"name", name}, {"track", track}, {"state", "starting"}, {"file", id + ".partial.mkv"}};
+}
+
+// Recovery accepts only entries controlled by the recorder's user.
+static bool ownedAndProtected(const struct stat &info) {
+    return info.st_uid == geteuid() && !(info.st_mode & (S_IWGRP | S_IWOTH));
+}
+
+static bool safeMetadataDestination(int directory, const char *name) {
+    struct stat info{};
+    if (fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT;
+    return S_ISREG(info.st_mode) && ownedAndProtected(info);
+}
+
+static QString directoryHandlePath(int directory) {
+    return QString("/proc/self/fd/%1").arg(directory);
 }
 
 QString SessionRecorder::screenOutput(const QString &file) {
@@ -107,7 +127,10 @@ SessionRecorder::SessionRecorder(QObject *parent, const QString &screenProgram, 
     m_meter.start();
 }
 
-SessionRecorder::~SessionRecorder() { shutdown(); clearScreens(); }
+SessionRecorder::~SessionRecorder() {
+    shutdown(); clearScreens();
+    if (m_recoveryDirectory >= 0) close(m_recoveryDirectory);
+}
 
 SessionRecorder::Screen *SessionRecorder::addScreen(const QJsonObject &source, const QString &stem, const QString &tokenPath) {
     auto screen = new Screen(m_healthProgram);
@@ -202,11 +225,17 @@ bool SessionRecorder::allStarted() const {
     return true;
 }
 
+QString SessionRecorder::takePath() const {
+    // A take can move during recovery. The descriptor path expires when recovery ends.
+    return m_recoveryDirectory < 0 ? m_directory : QDir(directoryHandlePath(m_recoveryDirectory)).canonicalPath();
+}
+
 QVariantMap SessionRecorder::status() const {
     qint64 size = 0;
+    const QDir directory(m_recoveryDirectory < 0 ? m_directory : directoryHandlePath(m_recoveryDirectory));
     for (const auto &v : m_manifest["sources"].toArray()) {
         const auto s = v.toObject();
-        const auto file = QDir(m_directory).filePath(s["file"].toString());
+        const auto file = directory.filePath(s["file"].toString());
         size += QFileInfo(file).size();
     }
     qint64 first = 0;
@@ -226,7 +255,7 @@ QVariantMap SessionRecorder::status() const {
         if (screen->health == "recovering" || (screen->retries > 0 && screen->health == "starting")) reconnecting = true;
     }
     return {{"state", m_state}, {"recording", m_busy}, {"error", m_error}, {"warning", warning()},
-        {"output", m_directory}, {"elapsedSeconds", first ? qMax(0.0, (end - first) / 1000000.0) : 0},
+        {"output", takePath()}, {"elapsedSeconds", first ? qMax(0.0, (end - first) / 1000000.0) : 0},
         {"screenHealth", health}, {"screenRecoveryAttempts", retries}, {"screenReconnecting", reconnecting}, {"screens", screens},
         {"bytes", double(size)}, {"sources", m_manifest["sources"].toArray().toVariantList()}, {"session", m_manifest.toVariantMap()}};
 }
@@ -266,7 +295,9 @@ bool SessionRecorder::start(const QJsonObject &settings, const QHash<QString, QS
     m_epochMono = monotonicUs(); m_epochReal = QDateTime::currentMSecsSinceEpoch() * 1000;
     m_started = m_epochMono;
     const QString name = "take-" + QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss-zzz");
-    if (!QDir(root).mkdir(name)) return fail(tr("Could not create a new session folder."));
+    // Keep new takes recoverable even with umask 0002.
+    if (!QDir(root).mkdir(name, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
+        return fail(tr("Could not create a new session folder."));
     m_directory = QDir(root).filePath(name);
     // Cameras, then screens, then audio: the track order of the editing timeline.
     const auto video = Sources::list(settings);
@@ -556,14 +587,33 @@ void SessionRecorder::poll() {
     emit changed();
 }
 
+bool SessionRecorder::writeMetadata(const char *name, const QJsonObject &object) {
+    const auto data = QJsonDocument(object).toJson();
+    if (m_recoveryDirectory < 0) {
+        QSaveFile file(QDir(m_directory).filePath(name));
+        return file.open(QIODevice::WriteOnly) && file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)
+            && file.write(data) == data.size() && file.commit();
+    }
+
+    if (!safeMetadataDestination(m_recoveryDirectory, name)) return false;
+    QTemporaryFile file(QDir(directoryHandlePath(m_recoveryDirectory)).filePath(".metadata-XXXXXX"));
+    if (!file.open() || file.write(data) != data.size() || !file.flush() || fsync(file.handle()) != 0) return false;
+    const auto temporary = QFile::encodeName(QFileInfo(file.fileName()).fileName());
+    // Both names are relative to the adopted directory. renameat replaces a
+    // directory entry without following it, even if it changed since the check.
+    if (temporary.isEmpty() || renameat(m_recoveryDirectory, temporary.constData(), m_recoveryDirectory, name) != 0)
+        return false;
+    file.setAutoRemove(false);
+    return true;
+}
+
 void SessionRecorder::save() {
     if (m_directory.isEmpty()) return;
     m_manifest["error"] = m_error; m_manifest["warning"] = warning();
     m_manifest["warnings"] = QJsonObject{{"interruption", interruptionWarning()}, {"monitoring", monitorWarning()}, {"timing", m_timingWarning}, {"other", m_warning}};
-    QSaveFile file(QDir(m_directory).filePath("session.json"));
-    if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(m_manifest).toJson()) < 0 || !file.commit()) {
+    if (!writeMetadata("session.json", m_manifest)) {
         if (m_error.isEmpty()) m_error = tr("Could not save session metadata. Check disk space and permissions.");
-        if (m_busy && !m_stopping) QTimer::singleShot(0, this, [this] { stop(m_error); });
+        if (m_busy && !m_stopping && m_recoveryDirectory < 0) QTimer::singleShot(0, this, [this] { stop(m_error); });
     }
 }
 
@@ -571,7 +621,9 @@ void SessionRecorder::validateNext() {
     const auto sources = m_manifest["sources"].toArray();
     if (m_validationIndex >= sources.size()) { complete(); return; }
     const auto s = sources[m_validationIndex].toObject();
-    const QString file = QDir(m_directory).filePath(s["file"].toString());
+    m_probe.setWorkingDirectory(m_recoveryDirectory < 0 ? QString() : directoryHandlePath(m_recoveryDirectory));
+    const QString file = m_recoveryDirectory < 0 ? QDir(m_directory).filePath(s["file"].toString())
+                                                  : "./" + s["file"].toString();
     m_stopClock.restart();
     m_probe.start("ffprobe", {"-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels:format=duration,start_time,size", "-of", "json", file});
 }
@@ -592,7 +644,8 @@ void SessionRecorder::probeFinished(int code) {
         s["durationSeconds"] = duration; s["probe"] = probe;
         QString final = s["file"].toString(); final.replace(".partial.", ".");
         if (final != s["file"].toString()) {
-            if (QFile::rename(QDir(m_directory).filePath(s["file"].toString()), QDir(m_directory).filePath(final))) s["file"] = final;
+            const QDir directory(m_recoveryDirectory < 0 ? m_directory : directoryHandlePath(m_recoveryDirectory));
+            if (QFile::rename(directory.filePath(s["file"].toString()), directory.filePath(final))) s["file"] = final;
             else m_warning = tr("A validated file kept its partial filename because it could not be renamed.");
         }
         s["state"] = "saved";
@@ -670,14 +723,23 @@ void SessionRecorder::complete() {
     m_manifest["sources"] = sources;
     const QString missing = tr("Some timing information is missing. Align those files manually.");
     if (timingMissing && !m_timingWarning.contains(missing)) m_timingWarning = QStringList{m_timingWarning, missing}.join(' ').trimmed();
-    const auto edit = timeline(m_manifest, m_directory);
+    const auto folder = takePath();
+    if (!folder.isEmpty()) m_directory = folder;
+    else if (m_error.isEmpty()) m_error = tr("Could not locate the recovered take folder.");
+    const auto edit = folder.isEmpty() ? QJsonObject{} : timeline(m_manifest, folder);
     if (!edit.isEmpty()) {
-        QSaveFile file(QDir(m_directory).filePath("timeline.otio"));
-        if (file.open(QIODevice::WriteOnly)) { file.write(QJsonDocument(edit).toJson()); if (file.commit()) m_manifest["timeline"] = "timeline.otio"; }
+        if (writeMetadata("timeline.otio", edit)) m_manifest["timeline"] = "timeline.otio";
+        else if (m_recoveryDirectory >= 0 && m_error.isEmpty())
+            m_error = tr("Could not save session metadata. Check disk space and permissions.");
     }
     m_busy = false; m_stopping = false; m_state = m_error.isEmpty() ? "saved" : "error";
     m_manifest["state"] = m_error.isEmpty() ? "complete" : "incomplete";
-    m_manifest["hasScreenGaps"] = !m_manifest["screenInterruptions"].toArray().isEmpty(); save(); emit changed(); emit finished();
+    m_manifest["hasScreenGaps"] = !m_manifest["screenInterruptions"].toArray().isEmpty(); save();
+    if (m_recoveryDirectory >= 0) {
+        close(m_recoveryDirectory); m_recoveryDirectory = -1;
+        if (!m_error.isEmpty()) m_state = "error";
+    }
+    emit changed(); emit finished();
 }
 
 bool SessionRecorder::recover(const QString &root) {
@@ -685,15 +747,31 @@ bool SessionRecorder::recover(const QString &root) {
     QDir directory(root);
     const auto folders = directory.entryList({"take-*"}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
     for (const auto &name : folders) {
-        QFile file(directory.filePath(name + "/session.json")); if (!file.open(QIODevice::ReadOnly)) continue;
+        const int take = open(QFile::encodeName(directory.filePath(name)).constData(),
+                              O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (take < 0) continue;
+        auto closeTake = qScopeGuard([take] { close(take); });
+        struct stat info{};
+        if (fstat(take, &info) != 0 || !ownedAndProtected(info) || !safeMetadataDestination(take, "timeline.otio")) continue;
+        const int metadata = openat(take, "session.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (metadata < 0) continue;
+        auto closeMetadata = qScopeGuard([metadata] { close(metadata); });
+        QFile file;
+        if (fstat(metadata, &info) != 0 || !S_ISREG(info.st_mode) || !ownedAndProtected(info)
+            || !file.open(metadata, QIODevice::ReadOnly)) continue;
         auto manifest = QJsonDocument::fromJson(file.read(1024 * 1024)).object();
         if (manifest["schemaVersion"] != 1 || manifest["sources"].toArray().isEmpty() || manifest["state"] == "complete") continue;
         const auto pid = qint64(manifest["ownerPid"].toDouble());
         if (pid != getpid() && pid > 0 && ::kill(pid, 0) == 0) continue;
         bool safe = true;
-        for (const auto &v : manifest["sources"].toArray()) { const auto name = v.toObject()["file"].toString(); if (name.isEmpty() || name != QFileInfo(name).fileName()) safe = false; }
+        for (const auto &v : manifest["sources"].toArray()) {
+            const auto fileName = v.toObject()["file"].toString();
+            if (fileName.isEmpty() || fileName == "." || fileName == ".." || fileName.contains(QChar::Null)
+                || fileName != QFileInfo(fileName).fileName()) safe = false;
+        }
         if (!safe) continue;
         stopPreview(); clearScreens(); m_cameraEntries.clear(); m_camerasRunning.clear();
+        m_recoveryDirectory = take; closeTake.dismiss();
         m_manifest = manifest; m_directory = directory.filePath(name); m_started = 0; m_error.clear();
         const auto parts = manifest["warnings"].toObject();
         m_interruptionWarning = parts["interruption"].toString(); m_monitorWarning = parts["monitoring"].toString(); m_timingWarning = parts["timing"].toString();
