@@ -74,6 +74,7 @@ private:
     void audioFinished(int index, int code);
     void timestamp(const QString &entry, qint64 monoUs, qint64 realUs);
     void poll();
+    QString takePath() const;
     void save();
     bool writeMetadata(const char *name, const QJsonObject &object);
     void validateNext();

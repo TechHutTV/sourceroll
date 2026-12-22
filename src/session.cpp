@@ -225,11 +225,17 @@ bool SessionRecorder::allStarted() const {
     return true;
 }
 
+QString SessionRecorder::takePath() const {
+    // A take can move during recovery. The descriptor path expires when recovery ends.
+    return m_recoveryDirectory < 0 ? m_directory : QDir(directoryHandlePath(m_recoveryDirectory)).canonicalPath();
+}
+
 QVariantMap SessionRecorder::status() const {
     qint64 size = 0;
+    const QDir directory(m_recoveryDirectory < 0 ? m_directory : directoryHandlePath(m_recoveryDirectory));
     for (const auto &v : m_manifest["sources"].toArray()) {
         const auto s = v.toObject();
-        const auto file = QDir(m_directory).filePath(s["file"].toString());
+        const auto file = directory.filePath(s["file"].toString());
         size += QFileInfo(file).size();
     }
     qint64 first = 0;
@@ -249,7 +255,7 @@ QVariantMap SessionRecorder::status() const {
         if (screen->health == "recovering" || (screen->retries > 0 && screen->health == "starting")) reconnecting = true;
     }
     return {{"state", m_state}, {"recording", m_busy}, {"error", m_error}, {"warning", warning()},
-        {"output", m_directory}, {"elapsedSeconds", first ? qMax(0.0, (end - first) / 1000000.0) : 0},
+        {"output", takePath()}, {"elapsedSeconds", first ? qMax(0.0, (end - first) / 1000000.0) : 0},
         {"screenHealth", health}, {"screenRecoveryAttempts", retries}, {"screenReconnecting", reconnecting}, {"screens", screens},
         {"bytes", double(size)}, {"sources", m_manifest["sources"].toArray().toVariantList()}, {"session", m_manifest.toVariantMap()}};
 }
@@ -717,7 +723,10 @@ void SessionRecorder::complete() {
     m_manifest["sources"] = sources;
     const QString missing = tr("Some timing information is missing. Align those files manually.");
     if (timingMissing && !m_timingWarning.contains(missing)) m_timingWarning = QStringList{m_timingWarning, missing}.join(' ').trimmed();
-    const auto edit = timeline(m_manifest, m_directory);
+    const auto folder = takePath();
+    if (!folder.isEmpty()) m_directory = folder;
+    else if (m_error.isEmpty()) m_error = tr("Could not locate the recovered take folder.");
+    const auto edit = folder.isEmpty() ? QJsonObject{} : timeline(m_manifest, folder);
     if (!edit.isEmpty()) {
         if (writeMetadata("timeline.otio", edit)) m_manifest["timeline"] = "timeline.otio";
         else if (m_recoveryDirectory >= 0 && m_error.isEmpty())

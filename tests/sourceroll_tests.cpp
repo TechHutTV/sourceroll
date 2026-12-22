@@ -13,6 +13,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QDir>
+#include <QUrl>
 #include <sys/stat.h>
 #include "backend.h"
 #include "camerafeed.h"
@@ -1072,16 +1073,28 @@ while True: time.sleep(.05)
         createInterruptedTake(take, QJsonDocument(manifest).toJson());
         QVERIFY(QFile::copy(video,take+"/screen.partial.mkv"));
         SessionRecorder recovery; QVERIFY(recovery.recover(dir.path()));
-        const QString recovered = moveTake ? dir.filePath("moved") : take;
+        const QString recovered = moveTake ? dir.filePath("moved take #1") : take;
         if (moveTake) {
             QVERIFY(QDir().rename(take, recovered));
             QVERIFY(QDir().mkdir(take));
             write(take+"/session.json", "replacement");
+            QCOMPARE(recovery.status()["output"].toString(), QDir(recovered).canonicalPath());
+            QCOMPARE(recovery.status()["bytes"].toLongLong(), QFileInfo(video).size());
         }
         QTRY_VERIFY(!recovery.busy());
         QCOMPARE(recovery.status()["state"].toString(),"saved");
         QVERIFY(QFileInfo::exists(recovered+"/screen.mkv"));
-        QVERIFY(QFileInfo::exists(recovered+"/timeline.otio"));
+        QFile timeline(recovered + "/timeline.otio");
+        QVERIFY(timeline.open(QIODevice::ReadOnly));
+        const auto tracks = QJsonDocument::fromJson(timeline.readAll()).object()["tracks"].toObject()["children"].toArray();
+        QCOMPARE(tracks.size(), 1);
+        const auto clips = tracks.first().toObject()["children"].toArray();
+        QCOMPARE(clips.size(), 1);
+        const auto media = clips.first().toObject()["media_references"].toObject()["DEFAULT_MEDIA"].toObject();
+        const auto folder = QDir(recovered).canonicalPath();
+        QCOMPARE(QUrl(media["target_url"].toString()).toLocalFile(), folder + "/screen.mkv");
+        QCOMPARE(recovery.status()["output"].toString(), folder);
+        QCOMPARE(recovery.status()["bytes"].toLongLong(), QFileInfo(video).size());
         QFile checkpoint(recovered+"/session.json");
         QVERIFY(checkpoint.open(QIODevice::ReadOnly));
         QCOMPARE(QJsonDocument::fromJson(checkpoint.readAll()).object()["state"].toString(), "complete");
