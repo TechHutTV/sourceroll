@@ -74,6 +74,8 @@ public:
     Q_INVOKABLE void toggle();
     Q_INVOKABLE void setWindowVisible(bool visible);
     Q_INVOKABLE void openFolder();
+    // Puts text on the system clipboard, for messages too long to read in place.
+    Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE void dismissError();
     Q_INVOKABLE bool recoverSession();
     // Opens the picker for a screen source; without an id, for the first one.

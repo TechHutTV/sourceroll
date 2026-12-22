@@ -97,5 +97,7 @@
   "Add a screen or camera under Sources.": "Tilføj en skærm eller et kamera under Kilder.",
   "No screen or camera is switched on for this view.": "Ingen skærm eller kamera er slået til i denne visning.",
   "Screens are saved at their native resolution as H.264; higher quality uses more storage. Original MJPEG / H.264 camera streams are saved without re-encoding, and raw camera modes use high-quality H.264.": "Skærme gemmes i deres originale opløsning som H.264; højere kvalitet kræver mere lagerplads. Originale MJPEG-/H.264-kamerastrømme gemmes uden genkodning, og rå kameraformater bruger H.264 i høj kvalitet.",
-  "Each enabled source is saved as its own file, named after the source. Audio is uncompressed. Session timing and an editing timeline are included.": "Hver valgt kilde gemmes som sin egen fil med kildens navn. Lyd gemmes ukomprimeret. Tidsdata og en tidslinje til redigering medfølger."
+  "Each enabled source is saved as its own file, named after the source. Audio is uncompressed. Session timing and an editing timeline are included.": "Hver valgt kilde gemmes som sin egen fil med kildens navn. Lyd gemmes ukomprimeret. Tidsdata og en tidslinje til redigering medfølger.",
+  "Copy": "Kopiér",
+  "Copied": "Kopieret"
 }

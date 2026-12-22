@@ -4,6 +4,7 @@
 #include "session.h"
 #include "sources.h"
 
+#include <QClipboard>
 #include <QDateTime>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
@@ -12,6 +13,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -689,6 +691,7 @@ void Backend::removePreviewClient() {
 }
 bool Backend::recoverSession() { if (m_session->busy()) return false; stopPreviews(); return m_session->recover(m_settings["directory"].toString()); }
 
+void Backend::copyText(const QString &text) { QGuiApplication::clipboard()->setText(text); }
 void Backend::openFolder() { QDesktopServices::openUrl(QUrl::fromLocalFile(m_settings["directory"].toString())); }
 
 std::optional<double> Backend::parsePeak(const QByteArray &line) {

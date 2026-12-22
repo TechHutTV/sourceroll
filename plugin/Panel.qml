@@ -152,10 +152,25 @@ Ui.Panel {
                     Layout.fillWidth: true; implicitHeight: Style.space(5); color: Qt.alpha(Commons.Color.foreground, 0.15)
                     Rectangle { width: parent.width * Math.max(0, (root.desktopPeak + 60) / 60); height: parent.height; color: root.desktopPeak > -3 ? Commons.Color.urgent : Commons.Color.accent }
                 }
-                Text {
-                    Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                    visible: root.status.error !== ""; text: root.status.error
-                    color: Commons.Color.urgent; font.family: Style.font.family; font.pixelSize: Style.font.body
+                RowLayout {
+                    Layout.fillWidth: true; spacing: Style.space(8)
+                    visible: root.status.error !== ""
+                    Text {
+                        Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                        text: root.status.error
+                        color: Commons.Color.urgent; font.family: Style.font.family; font.pixelSize: Style.font.body
+                    }
+                    Ui.Button {
+                        id: copyError
+                        Layout.alignment: Qt.AlignTop
+                        // As wide as its longer label, so the message beside it does not rewrap when it changes.
+                        Layout.preferredWidth: Math.max(implicitWidth, Math.ceil(Math.max(copyMetrics.advanceWidth(strings.t("copy")), copyMetrics.advanceWidth(strings.t("copied")))) + horizontalPadding * 2 + 4)
+                        text: copiedTimer.running ? strings.t("copied") : strings.t("copy")
+                        bordered: true
+                        onClicked: { root.hostWidget.copyText(root.status.error); copiedTimer.restart() }
+                    }
+                    FontMetrics { id: copyMetrics; font.family: copyError.fontFamily; font.pixelSize: copyError.fontSize }
+                    Timer { id: copiedTimer; interval: 1500 }
                 }
                 Text {
                     Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap
