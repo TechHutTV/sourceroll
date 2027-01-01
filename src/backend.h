@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QImage>
 #include <QHash>
+#include <functional>
 #include <optional>
 #include <QTemporaryDir>
 class SessionRecorder;
@@ -26,10 +27,12 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList screens READ screens NOTIFY devicesChanged)
     Q_PROPERTY(QVariantList desktopSources READ desktopSources NOTIFY devicesChanged)
 public:
-    // A config file or capture programs are only given by tests; such a backend
-    // also keeps its notices off the desktop.
+    using CameraScan = std::function<QVariantList()>;
+    // A config file, capture programs or a camera scan are only given by tests; such a
+    // backend also keeps its notices off the desktop.
     explicit Backend(const QString &configFile = {}, QObject *parent = nullptr,
-        const QString &screenProgram = "gpu-screen-recorder", const QString &cameraProgram = "ffmpeg");
+        const QString &screenProgram = "gpu-screen-recorder", const QString &cameraProgram = "ffmpeg",
+        const CameraScan &cameraScan = scanCameras);
     ~Backend() override;
     QVariantList cameras() const { return m_cameras; }
     QVariantList microphones() const { return m_microphones; }
@@ -118,6 +121,7 @@ private:
     QTimer m_tick;
     QTimer m_restart;
     QString m_configFile, m_screenProgram, m_cameraProgram;
+    CameraScan m_cameraScan;
     QJsonObject m_settings;
     QVariantList m_cameras, m_microphones, m_screens, m_desktopSources;
     QString m_error;
