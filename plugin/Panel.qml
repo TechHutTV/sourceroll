@@ -152,22 +152,46 @@ Ui.Panel {
                     Layout.fillWidth: true; implicitHeight: Style.space(5); color: Qt.alpha(Commons.Color.foreground, 0.15)
                     Rectangle { width: parent.width * Math.max(0, (root.desktopPeak + 60) / 60); height: parent.height; color: root.desktopPeak > -3 ? Commons.Color.urgent : Commons.Color.accent }
                 }
-                RowLayout {
+                ColumnLayout {
+                    id: problem
+                    readonly property string message: root.status.error
+                    readonly property string details: Model.errorDetails(message)
+                    property bool expanded: false
+                    onMessageChanged: expanded = false
                     Layout.fillWidth: true; spacing: Style.space(8)
-                    visible: root.status.error !== ""
+                    visible: message !== ""
                     Text {
-                        Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                        text: root.status.error
+                        Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                        text: Model.errorSummary(problem.message)
                         color: Commons.Color.urgent; font.family: Style.font.family; font.pixelSize: Style.font.body
                     }
-                    Ui.Button {
-                        id: copyError
-                        Layout.alignment: Qt.AlignTop
-                        // As wide as its longer label, so the message beside it does not rewrap when it changes.
-                        Layout.preferredWidth: Math.max(implicitWidth, Math.ceil(Math.max(copyMetrics.advanceWidth(strings.t("copy")), copyMetrics.advanceWidth(strings.t("copied")))) + horizontalPadding * 2 + 4)
-                        text: copiedTimer.running ? strings.t("copied") : strings.t("copy")
-                        bordered: true
-                        onClicked: { root.hostWidget.copyText(root.status.error); copiedTimer.restart() }
+                    RowLayout {
+                        spacing: Style.space(8)
+                        Ui.Button {
+                            visible: problem.details !== ""
+                            text: strings.t("details") + (problem.expanded ? " ▴" : " ▾")
+                            bordered: true
+                            onClicked: problem.expanded = !problem.expanded
+                        }
+                        Ui.Button {
+                            id: copyError
+                            // As wide as its longer label, so the button does not change size when it is used.
+                            Layout.preferredWidth: Math.max(implicitWidth, Math.ceil(Math.max(copyMetrics.advanceWidth(strings.t("copy")), copyMetrics.advanceWidth(strings.t("copied")))) + horizontalPadding * 2 + 4)
+                            text: copiedTimer.running ? strings.t("copied") : strings.t("copy")
+                            bordered: true
+                            onClicked: { root.hostWidget.copyText(problem.message); copiedTimer.restart() }
+                        }
+                    }
+                    Flickable {
+                        visible: problem.expanded && problem.details !== ""
+                        Layout.fillWidth: true; implicitHeight: Math.min(log.implicitHeight, Style.space(140))
+                        contentHeight: log.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds
+                        Text {
+                            id: log
+                            width: parent.width; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                            text: problem.details
+                            color: Commons.Color.foreground; opacity: 0.6; font.family: Style.font.family; font.pixelSize: Style.font.body - 2
+                        }
                     }
                     FontMetrics { id: copyMetrics; font.family: copyError.fontFamily; font.pixelSize: copyError.fontSize }
                     Timer { id: copiedTimer; interval: 1500 }

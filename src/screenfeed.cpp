@@ -1,4 +1,5 @@
 #include "screenfeed.h"
+#include "message.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -39,7 +40,7 @@ ScreenFeed::ScreenFeed(const QString &tokenPath, QObject *parent, const QString 
         if (m_stopping) return;
         m_monitor.stop();
         const QString log = QString::fromUtf8(m_log.right(1200));
-        m_error = m_portal ? tr("Screen sharing ended or was cancelled. Choose the source again. %1").arg(log) : tr("Screen preview stopped. %1").arg(log);
+        m_error = withDetails(m_portal ? tr("Screen sharing ended or was cancelled. Choose the source again.") : tr("Screen preview stopped."), log);
         if (code) m_selected = false;
         emit changed();
     });

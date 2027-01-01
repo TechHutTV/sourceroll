@@ -60,6 +60,10 @@ function monitored(sources, picked) {
     return ""
 }
 
+// An error is what went wrong on its first line, and any log behind it below.
+function errorSummary(error) { return String(error).split("\n", 1)[0] }
+function errorDetails(error) { return String(error).split("\n").slice(1).join("\n") }
+
 function parseStatus(text) {
     if (typeof text !== "string" || text.length > 65536) return null
     try {

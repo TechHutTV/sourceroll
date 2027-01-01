@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include "backend.h"
 #include "camerafeed.h"
+#include "message.h"
 #include "screenfeed.h"
 #include "session.h"
 #include "sources.h"
@@ -165,7 +166,7 @@ private:
             && file.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
     }
     // Stands in for FFmpeg on a camera: JPEG frames on stdout, a device timestamp when recording,
-    // and "q" to quit. A device named "broken" exits at once; one named "stubborn" ignores "q".
+    // and "q" to quit. A device named "broken" logs why and exits at once; one named "stubborn" ignores "q".
     QString fakeFfmpeg(const QTemporaryDir &dir) {
         QImage picture(64, 36, QImage::Format_RGB32); picture.fill(QColor("#e68e0d"));
         if (!picture.save(dir.filePath("frame.jpg"), "JPEG")) return {};
@@ -174,7 +175,7 @@ private:
 import sys,time,threading
 args=sys.argv[1:]; recording='matroska' in args; device=args[args.index('-i')+1]
 jpeg=open(')") + dir.filePath("frame.jpg").toUtf8() + R"(','rb').read()
-if 'broken' in device: sys.exit(4)
+if 'broken' in device: sys.exit(sys.stderr.write('[in#0] Cannot open video device\nError opening input files\n') and 4)
 if recording: open(args[args.index('matroska')+1],'wb').write(b'video')
 def frames():
     first=True
@@ -786,6 +787,25 @@ while True: time.sleep(.05)
         QVERIFY(!backend.start()); QVERIFY(backend.status()["error"].toString().contains("another source already records"));
         backend.setWindowVisible(false);
     }
+    void aFailedCameraIsReportedInOneLineWithItsLogBelow() {
+        QTemporaryDir dir; const auto program = fakeFfmpeg(dir); QVERIFY(!program.isEmpty());
+        // An unplugged camera has no device node; the other one is there, but does not open.
+        write(dir.filePath("broken-camera"), {});
+        const QList<QPair<QString, QString>> cases{
+            {"/dev/broken-sourceroll-camera", "Camera is not connected. Connect it, then refresh devices or choose another camera."},
+            {"/dev/.." + dir.filePath("broken-camera"), "Camera preview failed."}};
+        for (const auto &[device, summary] : cases) {
+            auto source = camera(); source["device"] = device;
+            const auto path = dir.filePath("settings.json");
+            write(path, QJsonDocument(QJsonObject{{"directory",dir.filePath("takes")},{"audio","none"},{"microphoneEnabled",false},{"desktopEnabled",false},{"videoSources",QJsonArray{source}}}).toJson());
+            Backend backend(path, nullptr, "gpu-screen-recorder", program);
+            backend.setWindowVisible(true);
+            QTRY_COMPARE_WITH_TIMEOUT(backend.status()["state"].toString(), "error", 5000);
+            QCOMPARE(backend.status()["error"].toString(), summary + "\n[in#0] Cannot open video device\nError opening input files");
+            QCOMPARE(firstLine(backend.status()["error"].toString()), summary);
+        }
+        QCOMPARE(withDetails("Screen preview stopped.", " \n"), "Screen preview stopped.");
+    }
     void aFreeCameraIsNotOneAlreadyUsedUnderAnotherPath() {
         // Needs a real camera whose stable /dev/v4l/by-id path differs from its /dev/video node.
         QTemporaryDir dir; const auto path = dir.filePath("settings.json");
@@ -1034,7 +1054,7 @@ while True: time.sleep(.05)
         session.cameraFinished("camera", 1, "Camera disconnected");
         QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 5000);
         QCOMPARE(session.status()["state"].toString(), "error");
-        QVERIFY(session.status()["error"].toString().contains("Camera disconnected"));
+        QCOMPARE(session.status()["error"].toString(), "Camera capture stopped unexpectedly.\nCamera disconnected");
         QCOMPARE(session.status()["sources"].toList().size(), 3);
     }
     void recoversTakeCreatedWithGroupWritableUmask() {
@@ -1470,22 +1490,42 @@ while True: time.sleep(.05)
         QCOMPARE(displayWarning->property("text").toString(), backend.displayWarning);
         backend.displayWarning.clear(); backend.warning.clear(); emit backend.statusChanged();
         QTRY_VERIFY(!displayWarning->isVisible()); QTRY_VERIFY(!captureWarning->isVisible());
-        // A long error is cut to four lines, and its copy button still copies all of it.
-        auto copyError = item("copyError"); QVERIFY(copyError); QVERIFY(!copyError->isVisible());
-        backend.error = "Camera preview failed. " + QString("Option rejected by this FFmpeg; move it before the file it belongs to. ").repeated(30);
+        // An error shows its first line; the log below it waits behind Details, and Copy takes both.
+        auto copyError = item("errorCopy"); QVERIFY(copyError); QVERIFY(!copyError->isVisible());
+        const QString log = QString("Option rejected by this FFmpeg; move it before the file it belongs to.\n").repeated(30);
+        backend.error = "Camera preview failed.\n" + log;
         emit backend.statusChanged();
-        QTRY_VERIFY(copyError->isVisible()); QTRY_VERIFY(item("errorText")->property("truncated").toBool());
+        QTRY_VERIFY(copyError->isVisible()); QCOMPARE(item("errorText")->property("text").toString(), "Camera preview failed.");
+        QVERIFY(item("errorDetails")->isVisible()); QVERIFY(!item("errorLog")->isVisible());
+        QTest::qWait(50); click(item("errorDetails"));
+        QTRY_VERIFY(item("errorLog")->isVisible());
+        QTRY_VERIFY(item("errorLog")->height() > 0 && item("errorLog")->height() <= 120);
+        QVERIFY(item("errorLog")->property("contentHeight").toReal() > item("errorLog")->height());
+        // Even in the smallest window the open log leaves the record button in view.
+        const int height = window->height(); window->setHeight(window->minimumHeight());
+        auto bottom = [&] { auto record = item("record"); return record->mapToScene(QPointF(0, record->height())).y(); };
+        QTRY_COMPARE(window->height(), window->minimumHeight());
+        QTRY_VERIFY2(bottom() <= window->height(), qPrintable(QString::number(bottom())));
+        const auto detailsShot = qEnvironmentVariable("SOURCE_RECORD_SCREENSHOT");
+        if (!detailsShot.isEmpty()) QVERIFY(window->grabWindow().save(QFileInfo(detailsShot).absolutePath() + "/error-details.png"));
+        window->setHeight(height); QTRY_COMPARE(window->height(), height); QTest::qWait(50);
         click(copyError);
         QCOMPARE(backend.copied, backend.error);
         QCOMPARE(copyError->property("text").toString(), "Copied");
         QTRY_COMPARE_WITH_TIMEOUT(copyError->property("text").toString(), QString("Copy"), 3000);
-        backend.previewError = "Screen preview stopped. The decoder exited.";
+        // Another error starts folded, one without a log has nothing to unfold, and a long one is still cut.
+        backend.error = QString("The output folder cannot be used. ").repeated(60); emit backend.statusChanged();
+        QTRY_VERIFY(!item("errorLog")->isVisible()); QVERIFY(!item("errorDetails")->isVisible());
+        QTRY_VERIFY(item("errorText")->property("truncated").toBool());
+        backend.previewError = "Screen preview stopped.\nThe decoder exited.";
         emit backend.statusChanged();
-        QTRY_VERIFY(item("copyPreviewError-camera")->isVisible());
-        press("copyPreviewError-camera");
+        QTRY_VERIFY(item("previewError-cameraCopy")->isVisible());
+        QCOMPARE(item("previewError-cameraText")->property("text").toString(), "Screen preview stopped.");
+        press("previewError-cameraDetails"); QTRY_VERIFY(item("previewError-cameraLog")->isVisible());
+        press("previewError-cameraCopy");
         QCOMPARE(backend.copied, backend.previewError);
         backend.error.clear(); backend.previewError.clear(); emit backend.statusChanged();
-        QTRY_VERIFY(!copyError->isVisible()); QTRY_VERIFY(!item("copyPreviewError-camera")->isVisible());
+        QTRY_VERIFY(!copyError->isVisible()); QTRY_VERIFY(!item("previewError-cameraCopy")->isVisible());
         QTest::keyClick(window, Qt::Key_Space); QTRY_VERIFY(!backend.recording);
         auto screenshot = window->grabWindow(); QVERIFY(!screenshot.isNull());
         QString path = qEnvironmentVariable("SOURCE_RECORD_SCREENSHOT");

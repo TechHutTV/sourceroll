@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "camerafeed.h"
+#include "message.h"
 #include "screenfeed.h"
 #include "session.h"
 #include "sources.h"
@@ -150,7 +151,7 @@ Backend::Backend(const QString &configFile, QObject *parent, const QString &scre
     // Notifications remain visible when the recording window and bar popup are hidden.
     if (configFile.isEmpty()) connect(this, &Backend::statusChanged, this, [this] {
         const auto s = status();
-        QString notice = s["error"].toString();
+        QString notice = firstLine(s["error"].toString());
         if (notice.isEmpty()) notice = s["warning"].toString();
         if (!s["displayWarning"].toString().isEmpty()) notice += (notice.isEmpty() ? QString() : QString("\n")) + s["displayWarning"].toString();
         if (notice == m_lastNotice) return;
@@ -198,7 +199,12 @@ void Backend::syncFeeds() {
             });
             connect(feed, &CameraFeed::finished, this, [this, id](int code, bool failed, const QString &log, bool recording) {
                 if (recording) m_session->cameraFinished(id, code, log.right(1000));
-                else if (failed && !m_shuttingDown) fail(tr("%1 preview failed. %2").arg(label(id), log.right(1400)));
+                else if (failed && !m_shuttingDown) {
+                    // An unplugged camera is the usual cause, and its device node goes with it.
+                    const bool connected = QFileInfo::exists(Sources::find(Sources::list(m_settings), id)["device"].toString());
+                    fail(withDetails((connected ? tr("%1 preview failed.")
+                        : tr("%1 is not connected. Connect it, then refresh devices or choose another camera.")).arg(label(id)), log.right(1400)));
+                }
                 emit statusChanged();
             });
         } else if (source["kind"] == "screen" && !m_screenFeeds.contains(id)) {

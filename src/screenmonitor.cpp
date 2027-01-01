@@ -1,4 +1,5 @@
 #include "screenmonitor.h"
+#include "message.h"
 #include <signal.h>
 #include <sys/prctl.h>
 #include <unistd.h>
@@ -13,7 +14,7 @@ ScreenMonitor::ScreenMonitor(QObject *parent) : QObject(parent) {
     connect(&m_decoder, &QProcess::readyReadStandardOutput, this, &ScreenMonitor::consume);
     connect(&m_decoder, &QProcess::readyReadStandardError, this, [this] { m_log = (m_log + m_decoder.readAllStandardError()).right(2000); });
     connect(&m_decoder, &QProcess::finished, this, [this](int code) {
-        if (!m_stopping && m_active && m_enabled) { m_error = tr("Screen preview decoder stopped (%1). %2").arg(code).arg(QString::fromUtf8(m_log)); emit frameReady(); }
+        if (!m_stopping && m_active && m_enabled) { m_error = withDetails(tr("Screen preview decoder stopped (%1).").arg(code), QString::fromUtf8(m_log)); emit frameReady(); }
     });
     connect(&m_decoder, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) { m_error = tr("Screen preview could not start: %1").arg(m_decoder.errorString()); emit frameReady(); }

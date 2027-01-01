@@ -39,6 +39,10 @@ assert(!parseStatus('{"recording":true,"state":"validating","sources":[{"id":"sc
 assert(parseStatus('{"recording":true,"state":"recording","screenHealth":"recovering","sources":[{"id":"screen","state":"recording"}]}').screenRecording === false)
 assert(parseStatus('{"recording":true,"state":"recording","screenHealth":"live","sources":[{"id":"screen-002","state":"recording"}]}').screenRecording)
 assert(parseStatus('{"recording":true,"displayWarning":"OmaControl is open"}').displayWarning === 'OmaControl is open')
+// The panel shows an error's first line and keeps the log below it behind Details.
+assert(errorSummary('Camera preview failed.\n[in#0] No such file\nexit') === 'Camera preview failed.')
+assert(errorDetails('Camera preview failed.\n[in#0] No such file\nexit') === '[in#0] No such file\nexit')
+assert(errorSummary('Low disk space.') === 'Low disk space.' && errorDetails('Low disk space.') === '' && errorSummary('') === '')
 // Every reported source is checked on its own; anything malformed is dropped, not shown.
 const many = parseStatus(JSON.stringify({recording: false, videoSources: [
     {id: 'screen', kind: 'screen', name: 'Screen', enabled: true, picker: true, previewState: 'live', selected: true, selecting: false, recording: false},
