@@ -72,6 +72,7 @@ ApplicationWindow {
     function stateLabel() {
         if (state.screenSelecting) return qsTr("Choose a screen or window…")
         if (state.state === "waiting-screen") return qsTr("Choose a screen or window…")
+        if (state.state === "transcoding") return qsTr("Converting to H.265 · %1%").arg(state.transcodePercent)
         if (state.state === "validating") return qsTr("Checking saved files…")
         if (state.state === "saved") return state.session && state.session.hasScreenGaps ? qsTr("Saved with screen interruptions") : qsTr("Session saved")
         if ((state.state === "recording" || state.state === "starting") && state.screenReconnecting) return qsTr("Reconnecting screen…")
@@ -530,9 +531,19 @@ ApplicationWindow {
                                 RecordCombo {
                                     visible: !section.isScreen
                                     Layout.fillWidth: true; enabled: !win.busy
-                                    model: [qsTr("Original camera stream"), qsTr("H.264 · smaller files")]
-                                    selected: section.source.encoding === "h264" ? 1 : 0
-                                    onActivated: backend.setSourceSetting(section.source.id, "encoding", currentIndex === 0 ? "original" : "h264")
+                                    objectName: "cameraEncoding-" + section.source.id
+                                    readonly property var encodings: ["original", "h264", "hevc", "hevc-after"]
+                                    model: [qsTr("Original camera stream"), qsTr("H.264 · smaller files"),
+                                            qsTr("H.265 · while recording"), qsTr("H.265 · after recording")]
+                                    selected: encodings.indexOf(section.source.encoding || "original")
+                                    onActivated: backend.setSourceSetting(section.source.id, "encoding", encodings[currentIndex])
+                                }
+                                Caption {
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    visible: !section.isScreen && ["hevc", "hevc-after"].includes(section.source.encoding)
+                                    text: section.source.encoding === "hevc-after"
+                                        ? qsTr("Allow space for both files. The GPU converts after you stop. Only a smaller, verified file replaces the original.")
+                                        : qsTr("The GPU encodes during capture. Recording requires a working H.265 hardware encoder.")
                                 }
                                 ErrorMessage {
                                     Layout.fillWidth: true; visible: message !== ""
@@ -608,7 +619,7 @@ ApplicationWindow {
                 RecordButton { text: qsTr("Hide to bar"); onClicked: win.hide() }
                 RecordButton {
                     objectName: "record"
-                    text: win.state.recording ? qsTr("Stop and save") : qsTr("Record enabled sources")
+                    text: win.state.state === "transcoding" ? qsTr("Stop conversion") : win.state.recording ? qsTr("Stop and save") : qsTr("Record enabled sources")
                     highlighted: true; enabled: win.state.state !== "stopping" && !win.state.screenSelecting
                     onClicked: backend.toggle()
                 }
@@ -617,10 +628,10 @@ ApplicationWindow {
     }
     Dialog {
         id: quitDialog; objectName: "quitDialog"; anchors.centerIn: parent; modal: true; width: 420
-        title: win.state.recording ? qsTr("Stop recording and quit?") : qsTr("Quit Source Roll?")
+        title: win.state.state === "transcoding" ? qsTr("Stop conversion and quit?") : win.state.recording ? qsTr("Stop recording and quit?") : qsTr("Quit Source Roll?")
         standardButtons: Dialog.Yes | Dialog.No
         onAccepted: { win.allowQuit = true; backend.shutdown(); Qt.quit() }
-        contentItem: PlainLabel { text: win.state.recording ? qsTr("The current clip will be saved before quitting.") : qsTr("The bar can start the recorder again."); padding: 14 }
+        contentItem: PlainLabel { text: win.state.state === "transcoding" ? qsTr("Unconverted files will keep their original format.") : win.state.recording ? qsTr("The current clip will be saved before quitting.") : qsTr("The bar can start the recorder again."); padding: 14 }
     }
     Dialog {
         visible: win.helpVisible; anchors.centerIn: parent; modal: true; width: 540

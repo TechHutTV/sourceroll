@@ -122,7 +122,9 @@ Ui.Panel {
                 }
                 Text {
                     Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                    text: root.unavailable ? strings.t("unavailable") : (root.status.state === "waiting-screen" || root.status.screenSelecting) ? strings.t("choose.screen") : root.status.state === "validating" ? strings.t("validating") : root.status.recording ? strings.t("recording").arg(Model.duration(root.status.elapsed)) : strings.t("idle")
+                    text: root.unavailable ? strings.t("unavailable") : (root.status.state === "waiting-screen" || root.status.screenSelecting) ? strings.t("choose.screen")
+                        : root.status.state === "transcoding" ? strings.t("transcoding").arg(root.status.transcodePercent)
+                        : root.status.state === "validating" ? strings.t("validating") : root.status.recording ? strings.t("recording").arg(Model.duration(root.status.elapsed)) : strings.t("idle")
                     color: root.status.recording ? Commons.Color.urgent : Commons.Color.foreground
                     font.family: Style.font.family; font.pixelSize: Style.font.body
                 }
@@ -208,7 +210,7 @@ Ui.Panel {
                     color: Commons.Color.foreground; opacity: 0.6; font.family: Style.font.family; font.pixelSize: Style.font.body - 2
                 }
                 Ui.Button {
-                    Layout.fillWidth: true; text: strings.t(root.status.recording ? "stop" : "start")
+                    Layout.fillWidth: true; text: strings.t(root.status.state === "transcoding" ? "stop.conversion" : root.status.recording ? "stop" : "start")
                     bordered: true; enabled: !root.changing && root.status.state !== "stopping" && !root.status.screenSelecting
                     onClicked: root.hostWidget.action(root.status.recording ? "stop" : "start")
                 }

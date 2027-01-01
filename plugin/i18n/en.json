@@ -13,6 +13,8 @@
   "source.microphone": "Microphone",
   "source.desktop": "Desktop audio",
   "choose.screen": "Choose a screen or window…",
+  "transcoding": "Converting to H.265 · %1%",
+  "stop.conversion": "Stop conversion",
   "validating": "Checking saved files…",
   "monitor": "Monitor",
   "preview.stale": "STALE",

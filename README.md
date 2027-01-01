@@ -11,7 +11,7 @@ Source Roll is a recording app for Omarchy, built for people who put their video
 - Records up to eight screens, windows, and cameras in total, plus a microphone and desktop audio, which don't count toward that limit. Add the sources you need, name them, and switch each on or off.
 - Saves every source as its own file, named after the source, so a second monitor or an overhead camera is easy to find in the editor.
 - Saves screen video at its native resolution, with 30 or 60 fps and three quality presets per screen.
-- Keeps supported camera streams in their original format, or encodes them as H.264.
+- Keeps supported camera streams in their original format or encodes them as H.264. For smaller H.265 files, choose GPU encoding during capture or after you stop.
 - Reconnects an interrupted screen into separate segments while the other sources continue, and warns when OmaControl is open during recording.
 - Shows a live preview of every source, audio meters, and recording controls in the app and Omarchy bar.
 - Saves timing offsets and an OpenTimelineIO timeline to help align the files in an editor.
@@ -53,6 +53,8 @@ The installer builds an Arch package, adds Source Roll to your app launcher, and
 5. Check your framing and audio levels, then click Record or press Space.
 6. Press Space again to stop. Wait for the files to finish saving before opening them in your editor.
 
+Under **Video storage** for each camera, choose **H.265 · while recording** to save disk space from the start or **H.265 · after recording** to keep conversion off the GPU during capture. Both options use NVIDIA NVENC or VA-API. After recording, allow space for both files until Source Roll finishes checking the new one.
+
 New installs save to `~/Videos/Sourceroll`. You can change the folder in the app. Each take gets its own directory:
 
 ```text
@@ -93,7 +95,7 @@ bin/test
 bin/check-plugin
 ```
 
-`SOURCEROLL_HARDWARE=monitors bin/test` also records two connected monitors for a few seconds into a temporary folder.
+`SOURCEROLL_HARDWARE=monitors bin/test` also records two connected monitors for a few seconds into a temporary folder. `SOURCEROLL_HARDWARE=hevc bin/test` exercises the GPU with synthetic camera footage.
 
 See the [verification notes](docs/verification.md) for test coverage and hardware checks, and the [release guide](docs/releasing.md) for how a version reaches GitHub and the AUR. When reporting a bug, include your Omarchy version, capture devices, enabled sources, and the error shown in the app.
 

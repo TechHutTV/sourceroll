@@ -102,8 +102,18 @@ QStringList SessionRecorder::audioArguments(const QString &source, const QString
     return args;
 }
 
-SessionRecorder::SessionRecorder(QObject *parent, const QString &screenProgram, const QString &audioProgram, const QString &healthProgram)
-    : QObject(parent), m_screenProgram(screenProgram), m_audioProgram(audioProgram), m_healthProgram(healthProgram) {
+SessionRecorder::SessionRecorder(QObject *parent, const QString &screenProgram, const QString &audioProgram, const QString &healthProgram, const QString &cameraProgram)
+    : QObject(parent), m_screenProgram(screenProgram), m_audioProgram(audioProgram), m_healthProgram(healthProgram),
+      m_transcode(nullptr, cameraProgram) {
+    connect(&m_transcode, &CameraTranscode::finished, this, [this](const QJsonObject &probe, const QString &warning) {
+        auto sources = m_manifest["sources"].toArray();
+        auto source = sources[m_transcodeIndex].toObject();
+        if (warning.isEmpty()) source["probe"] = probe;
+        else m_warning = (m_warning + ' ' + tr("%1 kept its original file. %2").arg(source["name"].toString(), warning)).trimmed();
+        source["state"] = "saved";
+        sources[m_transcodeIndex++] = source; m_manifest["sources"] = sources; save();
+        QTimer::singleShot(0, this, &SessionRecorder::transcodeNext);
+    });
     finalizeWithParent(m_probe);
     for (int i = 0; i < 2; ++i) {
         finalizeWithParent(m_audio[i]);
@@ -244,7 +254,7 @@ QVariantMap SessionRecorder::status() const {
         const auto stamp = qint64(v.toObject()["firstMonotonicUs"].toDouble());
         if (stamp && (!first || stamp < first)) first = stamp;
     }
-    const auto end = m_busy ? monotonicUs() : qint64(m_manifest["stoppedMonotonicUs"].toDouble(first));
+    const auto end = m_busy && !m_stopping ? monotonicUs() : qint64(m_manifest["stoppedMonotonicUs"].toDouble(first));
     // The overall screen health is the worst of the screens being recorded.
     static const QStringList severity{"inactive", "live", "unavailable", "starting", "recovering", "failed"};
     QVariantList screens; QString health = "inactive"; int retries = 0; bool reconnecting = false;
@@ -255,7 +265,8 @@ QVariantMap SessionRecorder::status() const {
         retries = qMax(retries, screen->retries);
         if (screen->health == "recovering" || (screen->retries > 0 && screen->health == "starting")) reconnecting = true;
     }
-    return {{"state", m_state}, {"recording", m_busy}, {"error", m_error}, {"warning", warning()},
+    return {{"transcodePercent", m_state == "transcoding" ? m_transcode.progress() : 0},
+        {"state", m_state}, {"recording", m_busy}, {"error", m_error}, {"warning", warning()},
         {"output", takePath()}, {"elapsedSeconds", first ? qMax(0.0, (end - first) / 1000000.0) : 0},
         {"screenHealth", health}, {"screenRecoveryAttempts", retries}, {"screenReconnecting", reconnecting}, {"screens", screens},
         {"bytes", double(size)}, {"sources", m_manifest["sources"].toArray().toVariantList()}, {"session", m_manifest.toVariantMap()}};
@@ -291,6 +302,7 @@ bool SessionRecorder::start(const QJsonObject &settings, const QHash<QString, QS
     if (!QDir::isAbsolutePath(root) || !QDir().mkpath(root) || QStorageInfo(root).bytesAvailable() < 512LL * 1024 * 1024)
         return fail(tr("Choose a writable output folder with at least 512 MiB free."));
     clearScreens(); m_cameraEntries.clear(); m_camerasRunning.clear();
+    m_skipTranscode = false;
     stopPreview(); m_settings = settings; m_error.clear(); m_stopping = false; m_sourcesLaunched = false;
     m_warning.clear(); m_monitorWarning.clear(); m_interruptionWarning.clear(); m_timingWarning.clear();
     m_epochMono = monotonicUs(); m_epochReal = QDateTime::currentMSecsSinceEpoch() * 1000;
@@ -482,6 +494,11 @@ bool SessionRecorder::workersRunning() const {
 }
 
 void SessionRecorder::stop(const QString &reason) {
+    if (m_state == "transcoding") {
+        m_skipTranscode = true;
+        m_transcode.cancel();
+        return;
+    }
     if (!m_busy || m_stopping) return;
     for (const auto screen : m_screens) { screen->watch.stop(); screen->recovering = false; }
     m_error = reason; m_stopping = true; m_state = "stopping";
@@ -540,7 +557,7 @@ void SessionRecorder::pollScreen(Screen *screen) {
 }
 
 void SessionRecorder::poll() {
-    if (!m_busy || m_shutdown) return;
+    if (!m_busy || m_shutdown || m_state == "transcoding") return;
     if (m_state == "validating") {
         if (m_stopClock.isValid() && m_stopClock.elapsed() > 10000 && m_probe.state() != QProcess::NotRunning) { m_probe.kill(); }
         return;
@@ -620,7 +637,7 @@ void SessionRecorder::save() {
 
 void SessionRecorder::validateNext() {
     const auto sources = m_manifest["sources"].toArray();
-    if (m_validationIndex >= sources.size()) { complete(); return; }
+    if (m_validationIndex >= sources.size()) { m_transcodeIndex = 0; transcodeNext(); return; }
     const auto s = sources[m_validationIndex].toObject();
     m_probe.setWorkingDirectory(m_recoveryDirectory < 0 ? QString() : directoryHandlePath(m_recoveryDirectory));
     const QString file = m_recoveryDirectory < 0 ? QDir(m_directory).filePath(s["file"].toString())
@@ -653,6 +670,26 @@ void SessionRecorder::probeFinished(int code) {
     }
     sources[m_validationIndex] = s; m_manifest["sources"] = sources; ++m_validationIndex; save();
     QTimer::singleShot(0, this, &SessionRecorder::validateNext);
+}
+
+// Never convert files adopted by recovery, partial files, or files from a failed take.
+void SessionRecorder::transcodeNext() {
+    auto sources = m_manifest["sources"].toArray();
+    if (m_recoveryDirectory >= 0 || !m_error.isEmpty() || m_skipTranscode) return complete();
+    for (; m_transcodeIndex < sources.size(); ++m_transcodeIndex) {
+        auto source = sources[m_transcodeIndex].toObject();
+        if (source["type"] != "camera" || source["state"] != "saved" ||
+            source["file"].toString().contains(".partial.")) continue;
+        const auto camera = Sources::find(Sources::list(m_settings), source["source"].toString());
+        if (camera["encoding"] != "hevc-after") continue;
+        m_state = "transcoding"; m_manifest["state"] = m_state;
+        source["state"] = m_state; sources[m_transcodeIndex] = source; m_manifest["sources"] = sources; save();
+        if (!m_error.isEmpty()) { source["state"] = "saved"; updateEntry(source["id"].toString(), source); return complete(); }
+        m_transcode.start(QDir(m_directory).filePath(source["file"].toString()), camera["mode"].toString(), source["probe"].toObject());
+        emit changed();
+        return;
+    }
+    complete();
 }
 
 QJsonObject SessionRecorder::timeline(const QJsonObject &manifest, const QString &directory) {
@@ -784,7 +821,8 @@ bool SessionRecorder::recover(const QString &root) {
 
 void SessionRecorder::shutdown() {
     if (m_shutdown) return;
-    if (m_busy && !m_stopping) stop();
+    m_skipTranscode = true;
+    if (m_busy && (!m_stopping || m_state == "transcoding")) stop();
     // The camera owner has already requested its stop. Keep processing completion
     // and validation events so a normal quit produces a complete session.
     QElapsedTimer deadline; deadline.start();

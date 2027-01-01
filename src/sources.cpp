@@ -77,7 +77,8 @@ QJsonArray Sources::sanitized(const QJsonArray &sources) {
         } else {
             source["device"] = given["device"].toString().left(4096);
             source["mode"] = given["mode"].toString().left(64);
-            source["encoding"] = given["encoding"] == "h264" ? "h264" : "original";
+            const auto encoding = given["encoding"].toString();
+            source["encoding"] = cameraEncodings.contains(encoding) ? encoding : "original";
         }
         result.append(source);
     }

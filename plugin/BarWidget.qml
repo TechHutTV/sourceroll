@@ -143,7 +143,7 @@ Ui.BarWidget {
         text: "󰄀"
         active: root.status.recording
         slotSize: root.status.recording && !root.vertical ? Style.space(98) : Style.bar.iconSlot
-        labelText: root.status.recording && !root.vertical ? Model.duration(root.status.elapsed) : ""
+        labelText: root.status.recording && !root.vertical ? (root.status.state === "transcoding" ? root.status.transcodePercent + "%" : Model.duration(root.status.elapsed)) : ""
         tooltipText: Model.safeText([strings.t("bar.tooltip"), root.status.warning || "", root.status.displayWarning || ""].filter(function(s) { return s !== "" }).join("\n"))
         onPressed: function(b) {
             if (b === Qt.MiddleButton) root.action("toggle")

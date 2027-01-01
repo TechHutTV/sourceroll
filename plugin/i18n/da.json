@@ -13,6 +13,8 @@
   "source.microphone": "Mikrofon",
   "source.desktop": "Systemlyd",
   "choose.screen": "Vælg en skærm eller et vindue…",
+  "transcoding": "Konverterer til H.265 · %1%",
+  "stop.conversion": "Stop konvertering",
   "validating": "Kontrollerer gemte filer…",
   "monitor": "Monitor",
   "preview.stale": "FORÆLDET",

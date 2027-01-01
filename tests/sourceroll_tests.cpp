@@ -1275,6 +1275,140 @@ while True: time.sleep(.05)
         QTRY_COMPARE(output->property("status").toInt(), 1);
         QCOMPARE(output->property("implicitWidth").toInt(), 64);
     }
+    void hardwareRecordingAndPreview() {
+        using CameraEncoding::Encoder;
+        auto s = camera();
+        for (const auto &encoding : {QString("hevc"), QString("hevc-after")}) {
+            s["encoding"] = encoding;
+            QVERIFY(CameraFeed::valid(s, nullptr));
+            QCOMPARE(Sources::sanitized({s}).first().toObject()["encoding"].toString(), encoding);
+            QCOMPARE(CameraFeed::arguments(s, {}, false), CameraFeed::arguments(camera(), {}, false));
+        }
+        QCOMPARE(CameraFeed::arguments(s, "test.mkv", true), CameraFeed::arguments(camera(), "test.mkv", true));
+        s["encoding"] = "hevc";
+        QVERIFY(CameraFeed::arguments(s, "test.mkv", true).isEmpty());
+        const auto preview = CameraFeed::arguments(camera(), {}, false);
+        for (auto encoder : {Encoder::Nvenc422, Encoder::Nvenc, Encoder::Vaapi}) {
+            const auto args = CameraFeed::arguments(s, "test.mkv", true, encoder);
+            QCOMPARE(args.count("/dev/video0"), 1);
+            QCOMPARE(args[args.indexOf("-c:v") + 1], encoder == Encoder::Vaapi ? "hevc_vaapi" : "hevc_nvenc");
+            QVERIFY(args.contains("-debug_ts") && args.contains("passthrough") && args.contains("demux"));
+            QVERIFY(args[args.indexOf("-vf") + 1].contains(encoder == Encoder::Nvenc422 ? "nv16" : "nv12"));
+            QCOMPARE(args.mid(args.indexOf("test.mkv") + 1), preview.mid(preview.indexOf("-map")));
+        }
+    }
+    void hardwareSelectionAndSettings() {
+        using CameraEncoding::Encoder;
+        QTemporaryDir dir;
+        const auto program = dir.filePath("no-encoder"), path = dir.filePath("settings.json");
+        const auto mode = camera()["mode"].toString();
+        QVERIFY(script(program, "#!/bin/sh\ncase \"$*\" in *hevc_vaapi*) exit 0;; *) exit 1;; esac\n"));
+        QVERIFY(CameraEncoding::detect(program, mode, QDeadlineTimer(3000), nullptr) == Encoder::Vaapi);
+        QVERIFY(script(program, "#!/bin/sh\necho 'device unavailable' >&2\nexit 1\n"));
+        const QVariantList plugged{QVariantMap{{"id","/dev/video0"},{"label","Camera"},{"modes",QVariantList{QVariantMap{{"id",mode}}}}}};
+        write(path, QJsonDocument(QJsonObject{{"directory", dir.filePath("takes")}, {"audio","none"},
+            {"microphoneEnabled",false},{"videoSources",QJsonArray{camera()}}}).toJson());
+        {
+            Backend backend(path, nullptr, "gpu-screen-recorder", program, [&] { return plugged; });
+            QVERIFY(backend.handle({{"command","source-set"},{"id","camera"},{"settings",QJsonObject{{"encoding","hevc"}}}})["ok"].toBool());
+            QVERIFY(!backend.start());
+            const auto error = backend.status()["error"].toString();
+            QVERIFY2(firstLine(error).contains("H.265") && error.contains("device unavailable"), qPrintable(error));
+            QVERIFY(!QFileInfo::exists(dir.filePath("takes")));
+            QVERIFY(backend.setSetting("encoding", "hevc-after"));
+        }
+        Backend again(path);
+        QCOMPARE(again.settings()["encoding"].toString(), "hevc-after");
+    }
+    void postCaptureConversion_data() {
+        QTest::addColumn<QString>("scenario");
+        for (const auto name : {"success","multiple","unavailable","larger","corrupt","changed-pts","cancel","quit","incomplete"})
+            QTest::newRow(name) << QString(name);
+        if (qEnvironmentVariable("SOURCEROLL_HARDWARE") == "hevc") QTest::newRow("gpu") << QString("gpu");
+    }
+    void postCaptureConversion() {
+        QFETCH(QString, scenario);
+        QTemporaryDir dir;
+        const auto fixture = dir.filePath("original.mkv");
+        QProcess encoder;
+        encoder.start("ffmpeg", {"-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=30",
+            "-frames:v","36","-c:v","mjpeg","-pix_fmt","yuvj422p",fixture});
+        QVERIFY(encoder.waitForFinished(10000)); QCOMPARE(encoder.exitCode(), 0);
+        if (scenario == "gpu") {
+            // Exercise both outputs of the live command with a real GPU but no camera.
+            auto live = camera(); live["mode"] = "320x180@30/1:mjpeg"; live["encoding"] = "hevc";
+            QString log;
+            auto hardware = CameraEncoding::detect("ffmpeg", live["mode"].toString(), QDeadlineTimer(3500), &log);
+            QVERIFY2(hardware != CameraEncoding::Encoder::None, qPrintable(log));
+            auto args = CameraFeed::arguments(live, dir.filePath("live.mkv"), true, hardware);
+            args = args.mid(0, args.indexOf("-timestamps")) + QStringList{"-i", fixture} + args.mid(args.indexOf("-map"));
+            encoder.start("ffmpeg", args);
+            QVERIFY(encoder.waitForFinished(10000));
+            QVERIFY2(!encoder.exitCode(), encoder.readAllStandardError().constData());
+            QVERIFY(encoder.readAllStandardOutput().startsWith(QByteArray::fromHex("ffd8")));
+            QVERIFY(QFileInfo(dir.filePath("live.mkv")).size() > 0);
+        }
+        // Run real FFmpeg, replacing just NVENC with x265 on machines without a GPU.
+        const auto program = dir.filePath("test-ffmpeg");
+        QVERIFY(script(program, QByteArray("#!/usr/bin/python3\nscenario='") + scenario.toUtf8() + R"('
+import os,sys,shutil,time
+args=sys.argv[1:]
+if "lavfi" in args:
+    sys.exit(1 if scenario == 'unavailable' else 0)
+if "hevc_nvenc" in args:
+    if scenario in ('cancel','quit'): time.sleep(60)
+    if scenario == 'corrupt':
+        with open(args[-1],'wb') as f: f.write(b'invalid video')
+        sys.exit(0)
+    if scenario == 'larger':
+        shutil.copyfile(args[args.index('-i')+1],args[-1])
+        sys.exit(0)
+    args[args.index('-vf')+1]='format=yuvj422p'
+    args[args.index('-c:v'):args.index('-stats_enc_pre')]=['-c:v','libx265','-preset','ultrafast','-x265-params','pools=2']
+elif scenario == 'changed-pts':
+    with open('before','ab') as f: f.write(b'9999 1/1000\n')
+os.execvp('ffmpeg',['ffmpeg']+args)
+)"));
+        SessionRecorder session(nullptr, "gpu-screen-recorder", "ffmpeg", "pw-dump", scenario == "gpu" ? "ffmpeg" : program);
+        auto main = camera(); main["name"] = "Side view"; main["mode"] = "320x180@30/1:mjpeg"; main["encoding"] = "hevc-after";
+        auto other = camera(); other["id"] = "camera-2"; other["device"] = "/dev/video1";
+        if (scenario == "multiple" || scenario == "cancel") other["encoding"] = "hevc-after";
+        connect(&session, &SessionRecorder::cameraStartRequested, this, [&](const QString &id, const QString &file) {
+            QVERIFY(QFile::copy(fixture, file)); session.cameraTimestamp(id, QDateTime::currentMSecsSinceEpoch()*1000);
+        });
+        connect(&session, &SessionRecorder::cameraStopRequested, this, [&](const QString &id) { session.cameraFinished(id,0,{}); });
+        QVERIFY(session.start({{"directory",dir.path()},{"microphoneEnabled",false},{"videoSources",QJsonArray{main, other}}}));
+        session.stop(scenario == "incomplete" ? "Interrupted" : "");
+        if (scenario == "cancel" || scenario == "quit") {
+            QTRY_COMPARE_WITH_TIMEOUT(session.status()["state"].toString(), "transcoding", 5000);
+            if (scenario == "quit") session.shutdown(); else session.stop();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 15000);
+        const QDir take(session.status()["output"].toString());
+        auto read = [](const QString &file) { QFile f(file); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+        const auto manifest = QJsonDocument::fromJson(read(take.filePath("session.json"))).object();
+        const auto source = manifest["sources"].toArray().first().toObject();
+        QCOMPARE(manifest["state"].toString(), scenario == "incomplete" ? "incomplete" : "complete");
+        QCOMPARE(source["file"].toString(), "side-view.mkv");
+        QVERIFY(read(take.filePath("timeline.otio")).contains("side-view.mkv"));
+        const auto second = read(take.filePath("camera-2.mkv"));
+        if (scenario == "multiple") QVERIFY(!second.isEmpty() && second.size() < QFileInfo(fixture).size());
+        else QCOMPARE(second, read(fixture));
+        const auto output = read(take.filePath("side-view.mkv"));
+        QVERIFY(!output.isEmpty());
+        const auto probe = source["probe"].toObject();
+        QCOMPARE(probe["format"].toObject()["size"].toString().toLongLong(), output.size());
+        const bool converted = scenario == "success" || scenario == "multiple" || scenario == "gpu";
+        if (converted) {
+            QVERIFY2(output.size() < QFileInfo(fixture).size(), qPrintable(manifest["warning"].toString()));
+        } else {
+            QCOMPARE(output, read(fixture));
+            if (scenario != "incomplete") QVERIFY(manifest["warning"].toString().contains("kept its original"));
+            if (scenario == "changed-pts") QVERIFY(manifest["warning"].toString().contains("timestamps"));
+        }
+        QCOMPARE(probe["streams"].toArray().first().toObject()["codec_name"].toString(), converted ? "hevc" : "mjpeg");
+        QVERIFY(take.entryList({".hevc-*"}, QDir::Hidden | QDir::Dirs).isEmpty());
+    }
     void rawAndCompressedModesEncodeCorrectly() {
         auto s = camera(); s["mode"] = "1920x1080@30/1:yuyv422";
         auto args = CameraFeed::arguments(s, "/tmp/a.mkv", true);
@@ -1477,6 +1611,16 @@ while True: time.sleep(.05)
         QTRY_COMPARE(cameraChoice->property("currentIndex").toInt(), 1);
         QCOMPARE(backend.source("camera")["device"].toString(), "overhead");
         QTest::qWait(250); window->contentItem()->forceActiveFocus();
+
+        auto encoding = item("cameraEncoding-camera"); QVERIFY(encoding);
+        QCOMPARE(encoding->property("count").toInt(), 4);
+        for (const auto &choice : {QString("hevc"), QString("hevc-after")}) {
+            const int index = Sources::cameraEncodings.indexOf(choice);
+            encoding->setProperty("currentIndex", index);
+            QVERIFY(QMetaObject::invokeMethod(encoding, "activated", Q_ARG(int, index)));
+            QTRY_COMPARE(backend.source("camera")["encoding"].toString(), choice);
+            QCOMPARE(encoding->property("selected").toInt(), index);
+        }
 
         // Add a second screen: it gets a pane, a switch and its own settings, and opens its picker.
         press("addScreen");
