@@ -113,7 +113,7 @@ Backend::Backend(const QString &configFile, QObject *parent, const QString &scre
     // Earlier settings described one screen and one camera. They become the
     // first two entries of the list, and are written back on the next change.
     m_settings = Sources::migrated(m_settings);
-    m_session = new SessionRecorder(this, m_screenProgram);
+    m_session = new SessionRecorder(this, m_screenProgram, "ffmpeg", "pw-dump", m_cameraProgram);
     syncFeeds();
     connect(m_session, &SessionRecorder::screenStarting, this, [this](const QString &id) { if (const auto feed = m_screenFeeds.value(id)) feed->monitor().start(); });
     connect(m_session, &SessionRecorder::screenStopped, this, [this](const QString &id) { if (const auto feed = m_screenFeeds.value(id)) feed->monitor().stop(); });
@@ -126,8 +126,10 @@ Backend::Backend(const QString &configFile, QObject *parent, const QString &scre
     connect(m_session, &SessionRecorder::changed, this, &Backend::statusChanged);
     connect(m_session, &SessionRecorder::levels, this, [this](double mic, double desktop) { m_peak = mic; m_desktopPeak = desktop; emit peakChanged(); });
     connect(m_session, &SessionRecorder::cameraStartRequested, this, [this](const QString &id, const QString &file) {
-        if (const auto feed = m_cameraFeeds.value(id)) feed->record(Sources::find(Sources::list(m_settings), id), file);
-        else m_session->cameraFinished(id, 1, tr("Its camera source no longer exists."));
+        if (const auto feed = m_cameraFeeds.value(id)) {
+            const auto camera = Sources::find(Sources::list(m_settings), id);
+            feed->record(camera, file, m_cameraEncoders.value(camera["mode"].toString()));
+        } else m_session->cameraFinished(id, 1, tr("Its camera source no longer exists."));
     });
     connect(m_session, &SessionRecorder::cameraStopRequested, this, [this](const QString &id) { if (const auto feed = m_cameraFeeds.value(id)) feed->requestStop(); });
     connect(m_session, &SessionRecorder::finished, this, [this] { if (!m_shuttingDown && viewed()) m_restart.start(); });
@@ -511,7 +513,7 @@ bool Backend::applyOption(const QJsonArray &sources, QJsonObject &source, const 
         source["device"] = text; source["mode"] = defaultMode(text, false);
     }
     else if (camera && key == "mode") source["mode"] = text;
-    else if (camera && key == "encoding" && (text == "original" || text == "h264")) source["encoding"] = text;
+    else if (camera && key == "encoding" && Sources::cameraEncodings.contains(text)) source["encoding"] = text;
     else return false;
     return true;
 }
@@ -636,6 +638,21 @@ bool Backend::start() {
         bool supported = false;
         for (const auto &mode : modesOf(camera["device"].toString())) if (mode.toMap()["id"].toString() == camera["mode"].toString()) supported = true;
         if (!supported) { fail(tr("%1: the selected camera mode is unavailable.").arg(Sources::label(camera))); return false; }
+    }
+    // Probe once per distinct live mode, before creating a take or stopping previews.
+    m_cameraEncoders.clear();
+    QDeadlineTimer deadline(3500);
+    for (const auto &value : cameras) {
+        const auto camera = value.toObject();
+        const auto mode = camera["mode"].toString();
+        if (camera["encoding"] != "hevc" || m_cameraEncoders.contains(mode)) continue;
+        QString log;
+        const auto encoder = CameraEncoding::detect(m_cameraProgram, mode, deadline, &log);
+        if (encoder == CameraEncoding::Encoder::None) {
+            fail(withDetails(tr("%1 cannot record H.265 on this GPU. Choose Original or H.264.").arg(Sources::label(camera)), log));
+            return false;
+        }
+        m_cameraEncoders.insert(mode, encoder);
     }
     if (!saveSettings()) return false;
     stopScreenPreviews(); stopPreviews(); m_error.clear();

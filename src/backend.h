@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cameraencoding.h"
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
@@ -122,6 +123,7 @@ private:
     QTimer m_restart;
     QString m_configFile, m_screenProgram, m_cameraProgram;
     CameraScan m_cameraScan;
+    QHash<QString, CameraEncoding::Encoder> m_cameraEncoders;
     QJsonObject m_settings;
     QVariantList m_cameras, m_microphones, m_screens, m_desktopSources;
     QString m_error;

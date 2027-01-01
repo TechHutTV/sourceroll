@@ -9,13 +9,14 @@
 #include <QHash>
 #include <QSet>
 #include "capturehealth.h"
+#include "cameraencoding.h"
 
 // Owns a recording session, including every child except the camera captures,
 // which stay with their previews.
 class SessionRecorder : public QObject {
     Q_OBJECT
 public:
-    explicit SessionRecorder(QObject *parent = nullptr, const QString &screenProgram = "gpu-screen-recorder", const QString &audioProgram = "ffmpeg", const QString &healthProgram = "pw-dump");
+    explicit SessionRecorder(QObject *parent = nullptr, const QString &screenProgram = "gpu-screen-recorder", const QString &audioProgram = "ffmpeg", const QString &healthProgram = "pw-dump", const QString &cameraProgram = "ffmpeg");
     ~SessionRecorder() override;
     bool busy() const { return m_busy; }
     QVariantMap status() const;
@@ -79,6 +80,7 @@ private:
     bool writeMetadata(const char *name, const QJsonObject &object);
     void validateNext();
     void probeFinished(int code);
+    void transcodeNext();
     void complete();
     void stopPreview();
     QJsonObject entry(const QString &id) const;
@@ -97,6 +99,7 @@ private:
     QByteArray m_audioLines[2], m_audioLog[2];
     QJsonObject m_settings, m_manifest;
     int m_recoveryDirectory = -1;
+    bool m_recoveringConversion = false;
     QString m_directory, m_state = "idle", m_error, m_warning;
     // Warnings are kept per topic so one cannot erase another; warning() joins them for display.
     QString m_interruptionWarning, m_monitorWarning, m_timingWarning;
@@ -106,4 +109,7 @@ private:
     qint64 m_epochMono = 0, m_epochReal = 0, m_started = 0, m_sourcesStarted = 0;
     bool m_busy = false, m_stopping = false, m_sourcesLaunched = false, m_preview = false, m_shutdown = false;
     int m_validationIndex = 0;
+    CameraTranscode m_transcode;
+    int m_transcodeIndex = 0;
+    bool m_skipTranscode = false;
 };

@@ -74,6 +74,7 @@ function parseStatus(text) {
         return {
             running: value.running === true,
             recording: value.recording,
+            transcodePercent: Math.max(0, Math.min(100, Math.floor(Number(value.transcodePercent) || 0))),
             cameraEnabled: value.cameraEnabled !== false,
             screenEnabled: value.screenEnabled === true,
             microphoneEnabled: value.microphoneEnabled !== false,

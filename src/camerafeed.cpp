@@ -38,7 +38,7 @@ CameraFeed::CameraFeed(QObject *parent, const QString &program) : QObject(parent
 
 CameraFeed::~CameraFeed() { stop(); }
 
-QStringList CameraFeed::arguments(const QJsonObject &source, const QString &output, bool recording) {
+QStringList CameraFeed::arguments(const QJsonObject &source, const QString &output, bool recording, CameraEncoding::Encoder encoder) {
     const QString mode = source["mode"].toString();
     const QString size = mode.section('@', 0, 0), rate = mode.section('@', 1).section(':', 0, 0), format = mode.section(':', 1);
     // No -thread_queue_size: FFmpeg 9 accepts it only on outputs and refuses to open the camera with it.
@@ -49,11 +49,15 @@ QStringList CameraFeed::arguments(const QJsonObject &source, const QString &outp
         args.insert(args.indexOf("-f"), "-timestamps");
         args.insert(args.indexOf("-timestamps") + 1, "abs");
         args << "-map" << "0:v:0";
-        if (source["encoding"] == "original" && (format == "mjpeg" || format == "h264")) args << "-c:v" << "copy";
+        if (source["encoding"] == "hevc") {
+            if (encoder == CameraEncoding::Encoder::None) return {};
+            args = CameraEncoding::device(encoder) + args;
+            args << CameraEncoding::options(encoder, format == "mjpeg");
+        } else if (source["encoding"] != "h264" && (format == "mjpeg" || format == "h264")) args << "-c:v" << "copy";
         else args << "-c:v" << "libx264" << "-preset" << "veryfast" << "-crf" << "18" << "-pix_fmt" << "yuv420p";
         args << "-an" << "-f" << "matroska" << output;
     }
-    // One input feeds both the untouched recording and a small monitoring image.
+    // One input feeds both the full-resolution recording and a small monitoring image.
     args << "-map" << "0:v:0" << "-an" << "-vf" << "fps=30,scale=640:-2" << "-c:v" << "mjpeg" << "-q:v" << "5" << "-threads" << "2" << "-f" << "image2pipe" << "pipe:1";
     return args;
 }
@@ -66,21 +70,27 @@ bool CameraFeed::valid(const QJsonObject &source, QString *error) {
     if (!mode.match(source["mode"].toString()).hasMatch()) return reject(tr("%1: select a supported resolution and frame rate.").arg(name));
     const auto rate = source["mode"].toString().section('@', 1).section(':', 0, 0);
     if (rate.section('/', 0, 0).toInt() == 0 || rate.section('/', 1, 1).toInt() == 0) return reject(tr("%1: invalid frame rate.").arg(name));
-    if (source["encoding"] != "original" && source["encoding"] != "h264") return reject(tr("%1: unknown recording format.").arg(name));
+    if (!Sources::cameraEncodings.contains(source["encoding"].toString())) return reject(tr("%1: unknown recording format.").arg(name));
     return true;
 }
 
-void CameraFeed::launch(const QJsonObject &source, const QString &file) {
+void CameraFeed::launch(const QJsonObject &source, const QString &file, CameraEncoding::Encoder encoder) {
     stop();
     m_frames.clear(); m_messages.clear(); m_log.clear(); m_image = {}; m_jpeg.clear(); m_frameNumber = 0;
     m_lastFrame.invalidate(); m_started.start(); m_reported = false; m_recording = !file.isEmpty();
     emit frameReady();
-    m_process.start(m_program, arguments(source, file, m_recording));
+    const auto args = arguments(source, file, m_recording, encoder);
+    if (args.isEmpty()) {
+        m_recording = false;
+        emit finished(1, true, tr("No working H.265 hardware encoder was found."), true);
+        return;
+    }
+    m_process.start(m_program, args);
     m_check.start(); emit changed();
 }
 
 void CameraFeed::preview(const QJsonObject &source) { launch(source, {}); }
-void CameraFeed::record(const QJsonObject &source, const QString &file) { launch(source, file); }
+void CameraFeed::record(const QJsonObject &source, const QString &file, CameraEncoding::Encoder encoder) { launch(source, file, encoder); }
 
 void CameraFeed::requestStop() {
     if (!running()) return;

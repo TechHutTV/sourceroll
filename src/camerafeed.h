@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cameraencoding.h"
 #include <QObject>
 #include <QProcess>
 #include <QJsonObject>
@@ -15,7 +16,7 @@ public:
     explicit CameraFeed(QObject *parent = nullptr, const QString &program = "ffmpeg");
     ~CameraFeed() override;
     void preview(const QJsonObject &source);
-    void record(const QJsonObject &source, const QString &file);
+    void record(const QJsonObject &source, const QString &file, CameraEncoding::Encoder encoder = CameraEncoding::Encoder::None);
     // Ask the capture to finish and write its trailers; finished() follows.
     void requestStop();
     // The same, but wait for it.
@@ -27,7 +28,7 @@ public:
     QImage image() const { return m_image; }
     QByteArray jpeg() const { return m_jpeg; }
     int frameNumber() const { return m_frameNumber; }
-    static QStringList arguments(const QJsonObject &source, const QString &output, bool recording);
+    static QStringList arguments(const QJsonObject &source, const QString &output, bool recording, CameraEncoding::Encoder encoder = CameraEncoding::Encoder::None);
     static bool valid(const QJsonObject &source, QString *error);
 signals:
     void frameReady();
@@ -38,7 +39,7 @@ signals:
     void stalled(bool starting);
     void finished(int code, bool failed, const QString &log, bool recording);
 private:
-    void launch(const QJsonObject &source, const QString &file);
+    void launch(const QJsonObject &source, const QString &file, CameraEncoding::Encoder encoder = CameraEncoding::Encoder::None);
     void consumeVideo();
     void consumeMessages();
     QProcess m_process;

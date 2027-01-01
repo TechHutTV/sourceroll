@@ -25,6 +25,21 @@ Only sources that are switched on produce files, and every screen and camera has
 
 Original camera mode preserves supported MJPEG/H.264 streams without re-encoding. H.264 mode produces smaller files; raw YUYV cameras also use H.264. Available camera resolutions and rates come from the device. Screen capture uses GPU Screen Recorder with H.264 at the source's native resolution, 30/60 fps controls, and High / Very high / Ultra quality presets. Very high is the default; higher quality generally uses more storage. CPU encoding is a fallback when hardware encoding is unavailable. Original MJPEG can produce large files; watch disk space. Frame rate and quality are set per screen; mode and storage per camera.
 
+### H.265 camera files
+
+Each camera has two GPU options under **Video storage**. Existing settings stay as they are.
+
+| Setting | Best for | What happens |
+| --- | --- | --- |
+| **H.265 · while recording** (`hevc`) | Longer takes or limited disk space | Source Roll checks the encoder before starting and writes H.265 directly. If the check fails, choose Original or H.264. |
+| **H.265 · after recording** (`hevc-after`) | Keeping GPU capacity available for the screen during capture | Source Roll captures in Original mode and converts each selected camera after all sources pass validation. Allow room for the original and the new file. |
+
+Source Roll tries a test frame at the selected resolution and rate. It prefers NVIDIA NVENC 4:2:2 for MJPEG and YUYV, then NVENC 4:2:0 and VA-API 4:2:0. Both H.265 options require a working encoder and driver in FFmpeg. Check that your editor supports the resulting HEVC profile. Test a short take with all your sources enabled, since several encoders can compete for GPU resources.
+
+After capture, the app and bar show progress for one camera at a time. The first half covers encoding, the second covers verification. Source Roll compares the resolution, frame rate, duration and decoded frame timestamps. Only a smaller file that passes these checks replaces the original at the same path. The timeline, camera name and start offset stay in place. If the GPU is unavailable, the file is larger or a check fails, Source Roll keeps the original and shows a warning. Recovery and incomplete takes skip conversion. If the app crashes during conversion, recovery removes the abandoned temporary files after the recording passes validation. If validation fails, it keeps the partial conversion too.
+
+Use **Stop conversion** to keep the current and remaining originals. Cameras that finished converting stay in H.265. Closing the window leaves conversion running. Quitting skips unfinished work. Wait for saving to finish before opening the take or starting another recording.
+
 ## Several screens and cameras
 
 The app starts with one screen and one camera. **Add screen** and **Add camera** under Sources add more, up to eight video sources in total, and **Remove** deletes one. Each source has its own switch, preview pane, and capture settings, and records to its own file and timeline track.
@@ -100,7 +115,7 @@ sourceroll settings --json
 sourceroll configure --microphone-enabled true --desktop-enabled false --json
 sourceroll source add screen --name "Left monitor" --target DP-3 --json
 sourceroll source set screen-2 --fps 60 --quality very_high --enabled true --json
-sourceroll source set camera --encoding h264 --json
+sourceroll source set camera --encoding hevc-after --json
 sourceroll source remove screen-2 --json
 sourceroll choose-screen screen --json
 sourceroll status --json
@@ -110,6 +125,8 @@ sourceroll recover --json
 sourceroll check --json
 sourceroll skill install
 ```
+
+Camera encoding accepts `original`, `h264`, `hevc` and `hevc-after`. During `state: transcoding`, `transcodePercent` reports progress for the current camera and `stop` cancels remaining conversion. As during validation, `recording` stays true until the take is ready.
 
 Use device, mode, and monitor IDs returned by `devices`, and the source IDs listed under `videoSources` by `settings` and `status`. `choose-screen` without an ID opens the picker for the first screen. The earlier `configure` options for a single screen and camera (`--screen-enabled`, `--camera-enabled`, `--screen-target`, `--screen-fps`, `--screen-quality`, `--camera`, `--mode`, `--encoding`) still work: they act on the first screen and camera, and switching a kind off switches off every source of it. `start` acknowledges preparation; wait for `state: recording` before assuming every source is ready. `stop` begins coordinated stopping and validation; wait for `recording: false` and inspect `state`, `error`, and `sources` for the result. Screen selection may require an interactive native picker. CLI inspection needs no display client, but capture needs a running desktop session.
 

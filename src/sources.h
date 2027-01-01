@@ -12,6 +12,7 @@
 //    "device": "/dev/video0", "mode": "1920x1080@30/1:mjpeg", "encoding": "original"}
 namespace Sources {
 constexpr int maximum = 8;
+inline const QStringList cameraEncodings{"original", "h264", "hevc", "hevc-after"};
 
 // The "videoSources" list, or the single screen and camera of earlier settings.
 QJsonArray list(const QJsonObject &settings);
