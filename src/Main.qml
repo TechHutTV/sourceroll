@@ -137,7 +137,7 @@ ApplicationWindow {
             opacity: control.enabled ? 1 : 0.5
         }
     }
-    // Copies a whole message, including any part its label cuts off.
+    // Copies a whole message, including its details and any part its label cuts off.
     component CopyButton: RecordButton {
         id: copyButton
         property string message
@@ -148,6 +148,49 @@ ApplicationWindow {
         onClicked: { backend.copyText(message); copiedTimer.restart() }
         FontMetrics { id: copyMetrics; font: copyButton.font }
         Timer { id: copiedTimer; interval: 1500 }
+    }
+    // A failure: the first line of its message, with the log below that line behind Details.
+    component ErrorMessage: ColumnLayout {
+        id: problem
+        property string message
+        property string key
+        property color color: theme.colors.urgent
+        property int fontSize: theme.style.fontSize
+        property bool expanded: false
+        readonly property int firstBreak: message.indexOf("\n")
+        readonly property string details: firstBreak < 0 ? "" : message.slice(firstBreak + 1)
+        onMessageChanged: expanded = false
+        spacing: 8
+        GridLayout {
+            Layout.fillWidth: true; columnSpacing: 10; rowSpacing: 8
+            // In the narrow source list the buttons go below the message.
+            columns: problem.width < 500 ? 1 : 2
+            PlainLabel {
+                objectName: problem.key + "Text"
+                Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
+                text: problem.firstBreak < 0 ? problem.message : problem.message.slice(0, problem.firstBreak)
+                wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight
+                color: problem.color; font.pixelSize: problem.fontSize
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignTop; spacing: 8
+                RecordButton {
+                    objectName: problem.key + "Details"
+                    visible: problem.details !== ""
+                    text: qsTr("Details") + (problem.expanded ? " ▴" : " ▾")
+                    onClicked: problem.expanded = !problem.expanded
+                }
+                CopyButton { objectName: problem.key + "Copy"; message: problem.message }
+            }
+        }
+        Flickable {
+            objectName: problem.key + "Log"
+            visible: problem.expanded && problem.details !== ""
+            Layout.fillWidth: true; implicitHeight: Math.min(log.implicitHeight, 120)
+            contentHeight: log.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds
+            ScrollIndicator.vertical: ScrollIndicator {}
+            Caption { id: log; width: parent.width; text: problem.details; wrapMode: Text.Wrap; font.pixelSize: theme.style.fontSize - 1 }
+        }
     }
 
     component RecordCombo: ComboBox {
@@ -303,7 +346,9 @@ ApplicationWindow {
                         id: monitorArea
                         // Panes share the space; when they would get too small, the area scrolls instead.
                         readonly property int rows: Math.max(1, Math.ceil(win.monitorCount / monitorGrid.columns))
-                        Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 240
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        // An open error log takes its room from here, so the buttons below stay in the window.
+                        Layout.minimumHeight: takeError.expanded ? 110 : 240
                         clip: true; boundsBehavior: Flickable.StopAtBounds
                         contentWidth: width; contentHeight: Math.max(height, rows * 110 + (rows - 1) * 8)
                         interactive: contentHeight > height
@@ -489,15 +534,10 @@ ApplicationWindow {
                                     selected: section.source.encoding === "h264" ? 1 : 0
                                     onActivated: backend.setSourceSetting(section.source.id, "encoding", currentIndex === 0 ? "original" : "h264")
                                 }
-                                RowLayout {
-                                    Layout.fillWidth: true; spacing: 8
-                                    visible: !!section.live.previewError
-                                    PlainLabel {
-                                        Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; wrapMode: Text.Wrap
-                                        text: section.live.previewError || ""
-                                        color: theme.accent; font.pixelSize: theme.style.fontSize - 1
-                                    }
-                                    CopyButton { objectName: "copyPreviewError-" + section.source.id; message: section.live.previewError || "" }
+                                ErrorMessage {
+                                    Layout.fillWidth: true; visible: message !== ""
+                                    key: "previewError-" + section.source.id; message: section.live.previewError || ""
+                                    color: theme.accent; fontSize: theme.style.fontSize - 1
                                 }
                             }
                         }
@@ -541,13 +581,9 @@ ApplicationWindow {
                 }
             }
             Rectangle {
-                visible: !!win.state.error; Layout.fillWidth: true; implicitHeight: errorRow.implicitHeight + 20
+                visible: !!win.state.error; Layout.fillWidth: true; implicitHeight: takeError.implicitHeight + 20
                 color: Qt.tint(theme.colors.background, Qt.alpha(theme.colors.urgent, 0.12)); radius: theme.radius
-                RowLayout {
-                    id: errorRow; anchors.fill: parent; anchors.margins: 10; spacing: 10
-                    PlainLabel { objectName: "errorText"; Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; text: win.state.error || ""; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; color: theme.colors.urgent }
-                    CopyButton { objectName: "copyError"; message: win.state.error || "" }
-                }
+                ErrorMessage { id: takeError; anchors.fill: parent; anchors.margins: 10; key: "error"; message: win.state.error || "" }
             }
             Caption { objectName: "displayWarning"; text: win.state.displayWarning || ""; visible: text !== ""; wrapMode: Text.Wrap; Layout.fillWidth: true; color: theme.accent }
             Caption { objectName: "captureWarning"; text: win.state.warning || ""; visible: text !== ""; wrapMode: Text.Wrap; Layout.fillWidth: true; color: theme.accent }
@@ -571,6 +607,7 @@ ApplicationWindow {
                 Caption { text: qsTr("Space: record / stop    ·    Esc: hide    ·    ?: shortcuts"); Layout.fillWidth: true }
                 RecordButton { text: qsTr("Hide to bar"); onClicked: win.hide() }
                 RecordButton {
+                    objectName: "record"
                     text: win.state.recording ? qsTr("Stop and save") : qsTr("Record enabled sources")
                     highlighted: true; enabled: win.state.state !== "stopping" && !win.state.screenSelecting
                     onClicked: backend.toggle()

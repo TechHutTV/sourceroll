@@ -1,5 +1,6 @@
 #include "session.h"
 #include "backend.h"
+#include "message.h"
 #include "sources.h"
 
 #include <QDateTime>
@@ -447,7 +448,7 @@ void SessionRecorder::timestamp(const QString &id, qint64 monoUs, qint64 realUs)
 void SessionRecorder::cameraFinished(const QString &source, int code, const QString &error) {
     m_camerasRunning.remove(source);
     const QString name = entry(m_cameraEntries.value(source))["name"].toString(tr("Camera"));
-    if (m_busy && !m_stopping) stop(tr("%1 capture stopped unexpectedly. %2").arg(name, error));
+    if (m_busy && !m_stopping) stop(withDetails(tr("%1 capture stopped unexpectedly.").arg(name), error));
     else if (code && m_busy && m_error.isEmpty()) m_error = tr("%1 did not stop cleanly. The saved file will be checked.").arg(name);
 }
 
@@ -458,8 +459,8 @@ void SessionRecorder::screenFinished(Screen *screen, int code) {
     if (!m_busy || screen->recovering) return;
     if (!m_stopping) {
         const QString log = QString::fromUtf8(screen->log.right(1600));
-        if (entry(screen->entry).contains("firstMonotonicUs") || screen->retries) screenFailure(screen, tr("Screen recorder exited. %1").arg(log));
-        else stop(tr("%1 capture stopped. %2").arg(screen->name, log));
+        if (entry(screen->entry).contains("firstMonotonicUs") || screen->retries) screenFailure(screen, withDetails(tr("Screen recorder exited."), log));
+        else stop(withDetails(tr("%1 capture stopped.").arg(screen->name), log));
     } else if (code != 0 && code != 255 && m_error.isEmpty()) m_error = tr("%1 did not stop cleanly; the file will be checked.").arg(screen->name);
 }
 
@@ -471,7 +472,7 @@ void SessionRecorder::audioFinished(int index, int code) {
         if (m_preview && code) { m_warning = tr("%1 preview failed. Check its selected device.").arg(id); emit changed(); }
         return;
     }
-    if (!m_stopping) stop(tr("%1 capture stopped. %2").arg(id, QString::fromUtf8(m_audioLog[index].right(1600))));
+    if (!m_stopping) stop(withDetails(tr("%1 capture stopped.").arg(id), QString::fromUtf8(m_audioLog[index].right(1600))));
     else if (code != 0 && code != 255 && m_error.isEmpty()) m_error = tr("%1 did not stop cleanly; the file will be checked.").arg(id);
 }
 

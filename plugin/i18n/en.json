@@ -22,5 +22,6 @@
   "choose.screen.action": "Choose screen/window",
   "preview.none": "No screen or camera is switched on",
   "copy": "Copy",
-  "copied": "Copied"
+  "copied": "Copied",
+  "details": "Details"
 }
