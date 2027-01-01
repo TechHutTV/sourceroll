@@ -762,6 +762,45 @@ while True: time.sleep(.05)
         QFile saved(path); QVERIFY(saved.open(QIODevice::ReadOnly));
         QCOMPARE(QJsonDocument::fromJson(saved.readAll()).object()["videoSources"].toArray().size(), 1);
     }
+    void aCameraPluggedInLaterIsListedAndCanRecord() {
+        // The recorder starts with the desktop, often before the camera is plugged in.
+        QTemporaryDir dir; const auto program = fakeFfmpeg(dir); QVERIFY(!program.isEmpty());
+        write(dir.filePath("language"), "en\n");
+        const auto path = dir.filePath("settings.json");
+        write(path, QJsonDocument(QJsonObject{{"directory",dir.filePath("takes")},{"audio","none"},{"microphoneEnabled",false},{"desktopEnabled",false},{"videoSources",QJsonArray{camera()}}}).toJson());
+        const QVariantList plugged{QVariantMap{{"id","/dev/video0"},{"label","Studio Camera"},{"modes",QVariantList{QVariantMap{{"id","1920x1080@30/1:mjpeg"},{"label","1920 × 1080 · 30 fps · MJPEG"}}}}}};
+        QVariantList connected;
+        auto records = [](Backend &backend) {
+            QVERIFY2(backend.start(), qPrintable(backend.status()["error"].toString()));
+            QTRY_COMPARE_WITH_TIMEOUT(backend.status()["state"].toString(), "recording", 5000);
+            backend.stop(); QTRY_VERIFY_WITH_TIMEOUT(!backend.status()["recording"].toBool(), 15000);
+        };
+        {
+            Theme theme(dir.path()); Translator translator(dir.filePath("language"));
+            Backend backend(path, nullptr, "gpu-screen-recorder", program, [&] { return connected; });
+            QQmlApplicationEngine engine;
+            engine.addImageProvider("preview", new BackendPreview(&backend));
+            engine.rootContext()->setContextProperty("backend", &backend);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("initialVisible", false);
+            engine.load(QUrl("qrc:/Main.qml")); QVERIFY(!engine.rootObjects().isEmpty());
+            auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first()); QVERIFY(window);
+            auto choice = visualChild(window->contentItem(), "cameraChoice-camera"); QVERIFY(choice);
+            QCOMPARE(choice->property("displayText").toString(), "Select camera");
+            // Opening the window previews the saved camera, so its list has to show that camera too.
+            connected = plugged; window->show();
+            QTRY_COMPARE_WITH_TIMEOUT(visualChild(window->contentItem(), "monitor-camera")->property("feedState").toString(), "live", 8000);
+            QCOMPARE(choice->property("displayText").toString(), "Studio Camera");
+            records(backend);
+            window->setProperty("allowQuit", true); QVERIFY(window->close());
+        }
+        // Recording from the bar or a script, with no preview open, finds it as well.
+        connected.clear();
+        Backend backend(path, nullptr, "gpu-screen-recorder", program, [&] { return connected; });
+        connected = plugged;
+        records(backend);
+    }
     void aCameraThatIsNotSetUpHoldsNoDevice() {
         QTemporaryDir dir; const auto ffmpeg = fakeFfmpeg(dir); QVERIFY(!ffmpeg.isEmpty());
         const auto path = dir.filePath("settings.json");

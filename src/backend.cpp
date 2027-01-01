@@ -98,9 +98,9 @@ QVariantList Backend::cameraModes(const QString &device) {
     return result;
 }
 
-Backend::Backend(const QString &configFile, QObject *parent, const QString &screenProgram, const QString &cameraProgram) : QObject(parent),
+Backend::Backend(const QString &configFile, QObject *parent, const QString &screenProgram, const QString &cameraProgram, const CameraScan &cameraScan) : QObject(parent),
     m_portalCache(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/sourceroll-screen-XXXXXX"),
-    m_screenProgram(screenProgram), m_cameraProgram(cameraProgram) {
+    m_screenProgram(screenProgram), m_cameraProgram(cameraProgram), m_cameraScan(cameraScan) {
     m_configFile = configFile.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/settings.json" : configFile;
     QString migrationError;
     if (configFile.isEmpty()) importLegacySettings(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/multitake/settings.json", m_configFile, &migrationError);
@@ -262,7 +262,7 @@ void Backend::refreshDevices() {
         const auto name = monitor["name"].toString();
         if (!name.isEmpty()) m_screens.append(QVariantMap{{"id", name}, {"label", name + " · " + tr("Direct monitor capture")}});
     }
-    m_cameras = scanCameras();
+    m_cameras = m_cameraScan();
     m_microphones.append(QVariantMap{{"id", "none"}, {"label", tr("No audio")}});
     m_microphones.append(QVariantMap{{"id", "default"}, {"label", tr("System default microphone")}});
     const auto sources = QJsonDocument::fromJson(query("pactl", {"-f", "json", "list", "sources"})).array();
@@ -315,7 +315,7 @@ QVariantList Backend::scanCameras() {
 
 void Backend::rescanCameras() {
     if (m_shuttingDown || m_session->busy()) return;
-    const auto found = scanCameras();
+    const auto found = m_cameraScan();
     if (found == m_cameras) return;
     m_cameras = found; emit devicesChanged();
 }
@@ -598,6 +598,9 @@ void Backend::launch() {
     // Each camera previews on its own, so one that is not set up yet does not
     // hold back the rest. What is still wrong is reported; what was fixed is cleared.
     const auto cameras = Sources::enabled(m_settings, "camera");
+    // A saved camera previews by its path alone, so one plugged in since the last
+    // scan would show a picture while the list and its modes still leave it out.
+    if (!cameras.isEmpty()) rescanCameras();
     // A device is held by a camera that is previewing, or about to. One that is not
     // set up holds nothing, so it cannot keep a working camera from its device.
     QStringList held;
@@ -626,7 +629,9 @@ bool Backend::start() {
     for (const auto feed : m_screenFeeds) if (feed->selecting()) { fail(tr("Finish choosing the screen before starting a take.")); return false; }
     QString error;
     if (!SessionRecorder::validateSources(m_settings, &error) || !validSettings(m_settings, &error)) { fail(error); return false; }
-    for (const auto &value : Sources::enabled(m_settings, "camera")) {
+    const auto cameras = Sources::enabled(m_settings, "camera");
+    if (!cameras.isEmpty()) rescanCameras(); // a take can start from the bar, with no preview open
+    for (const auto &value : cameras) {
         const auto camera = value.toObject();
         bool supported = false;
         for (const auto &mode : modesOf(camera["device"].toString())) if (mode.toMap()["id"].toString() == camera["mode"].toString()) supported = true;
