@@ -52,6 +52,45 @@ static QString directoryHandlePath(int directory) {
     return QString("/proc/self/fd/%1").arg(directory);
 }
 
+// An abrupt exit bypasses QTemporaryDir's destructor. Work relative to the
+// adopted take, even if it moved, and never recursively remove an unknown tree.
+static void cleanInterruptedConversions(int take, const QJsonValue &recordedFolder) {
+    static const QRegularExpression scratch(R"(\A\.hevc-[a-zA-Z0-9]{6}\z)");
+    // Older interrupted takes did not record the temporary folder name.
+    const auto candidates = recordedFolder.isUndefined()
+        ? QDir(directoryHandlePath(take)).entryList({".hevc-*"}, QDir::Dirs | QDir::Hidden | QDir::NoSymLinks)
+        : QStringList{recordedFolder.toString()};
+    for (const auto &name : candidates) {
+        if (!scratch.match(name).hasMatch()) continue;
+        const auto path = QFile::encodeName(name);
+        const int work = openat(take, path.constData(), O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (work < 0) continue;
+        auto closeWork = qScopeGuard([work] { close(work); });
+        struct stat info{};
+        if (fstat(work, &info) != 0 || !ownedAndProtected(info)) continue;
+
+        const auto files = QDir(directoryHandlePath(work)).entryList(
+            QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+        if (recordedFolder.isUndefined() && !files.contains("before")) continue;
+        bool safe = true;
+        for (const auto &file : files) {
+            struct stat entry{};
+            if ((file != "before" && file != "after" && file != "new.mkv") ||
+                fstatat(work, QFile::encodeName(file).constData(), &entry, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISREG(entry.st_mode) || entry.st_uid != geteuid() || entry.st_nlink != 1) {
+                safe = false;
+                break;
+            }
+        }
+        if (!safe) continue;
+        for (const auto &file : files) unlinkat(work, QFile::encodeName(file).constData(), 0);
+        struct stat current{};
+        if (fstatat(take, path.constData(), &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+            current.st_dev == info.st_dev && current.st_ino == info.st_ino)
+            unlinkat(take, path.constData(), AT_REMOVEDIR);
+    }
+}
+
 QString SessionRecorder::screenOutput(const QString &file) {
     // The file branch remains primary. The FIFO preview branch may drop packets
     // or fail independently, so a slow viewer cannot stall the saved recording.
@@ -105,7 +144,12 @@ QStringList SessionRecorder::audioArguments(const QString &source, const QString
 SessionRecorder::SessionRecorder(QObject *parent, const QString &screenProgram, const QString &audioProgram, const QString &healthProgram, const QString &cameraProgram)
     : QObject(parent), m_screenProgram(screenProgram), m_audioProgram(audioProgram), m_healthProgram(healthProgram),
       m_transcode(nullptr, cameraProgram) {
+    connect(&m_transcode, &CameraTranscode::workCreated, this, [this](const QString &name) {
+        m_manifest["transcodeFolder"] = name;
+        save();
+    });
     connect(&m_transcode, &CameraTranscode::finished, this, [this](const QJsonObject &probe, const QString &warning) {
+        m_manifest.remove("transcodeFolder");
         auto sources = m_manifest["sources"].toArray();
         auto source = sources[m_transcodeIndex].toObject();
         if (warning.isEmpty()) source["probe"] = probe;
@@ -770,6 +814,9 @@ void SessionRecorder::complete() {
         else if (m_recoveryDirectory >= 0 && m_error.isEmpty())
             m_error = tr("Could not save session metadata. Check disk space and permissions.");
     }
+    // Keep the partial encode if recovery could not validate the recording.
+    if (m_recoveryDirectory >= 0 && m_error.isEmpty() && m_recoveringConversion)
+        cleanInterruptedConversions(m_recoveryDirectory, m_manifest.take("transcodeFolder"));
     m_busy = false; m_stopping = false; m_state = m_error.isEmpty() ? "saved" : "error";
     m_manifest["state"] = m_error.isEmpty() ? "complete" : "incomplete";
     m_manifest["hasScreenGaps"] = !m_manifest["screenInterruptions"].toArray().isEmpty(); save();
@@ -810,6 +857,7 @@ bool SessionRecorder::recover(const QString &root) {
         if (!safe) continue;
         stopPreview(); clearScreens(); m_cameraEntries.clear(); m_camerasRunning.clear();
         m_recoveryDirectory = take; closeTake.dismiss();
+        m_recoveringConversion = manifest["state"] == "transcoding" || manifest.contains("transcodeFolder");
         m_manifest = manifest; m_directory = directory.filePath(name); m_started = 0; m_error.clear();
         const auto parts = manifest["warnings"].toObject();
         m_interruptionWarning = parts["interruption"].toString(); m_monitorWarning = parts["monitoring"].toString(); m_timingWarning = parts["timing"].toString();

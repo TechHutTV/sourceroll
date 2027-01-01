@@ -25,6 +25,7 @@ public:
     void cancel();
     int progress() const { return m_progress; }
 signals:
+    void workCreated(const QString &name);
     void finished(const QJsonObject &probe, const QString &warning);
 private:
     enum Stage { Encoding, Probing, Decoding };

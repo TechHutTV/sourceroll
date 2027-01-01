@@ -1166,6 +1166,91 @@ while True: time.sleep(.05)
             QVERIFY(!QFileInfo::exists(take+"/timeline.otio"));
         }
     }
+    void recoveryCleansOnlyAbandonedCameraConversions() {
+        QTemporaryDir dir;
+        const auto take = dir.filePath("take-interrupted");
+        const QJsonObject source{{"id","camera"},{"type","camera"},{"kind","Video"},{"state","transcoding"},
+            {"file","camera.mkv"},{"firstMonotonicUs",1000000}};
+        const QJsonObject manifest{{"schemaVersion",1},{"state","transcoding"},{"sources",QJsonArray{source}}};
+        createInterruptedTake(take, QJsonDocument(manifest).toJson());
+        QProcess ffmpeg;
+        ffmpeg.start("ffmpeg", {"-v","error","-f","lavfi","-i","testsrc2=size=64x64:rate=10",
+            "-t","0.5","-c:v","libx264",take + "/camera.mkv"});
+        QVERIFY(ffmpeg.waitForFinished(5000)); QCOMPARE(ffmpeg.exitCode(), 0);
+        const auto bytes = QFileInfo(take + "/camera.mkv").size();
+        // Simulate a crash while checking a conversion and one just after the rename.
+        QTemporaryDir work(take + "/.hevc-XXXXXX"), renamed(take + "/.hevc-XXXXXX");
+        QVERIFY(work.isValid() && renamed.isValid());
+        work.setAutoRemove(false); renamed.setAutoRemove(false);
+        for (const auto file : {"new.mkv", "before", "after"}) write(work.filePath(file), "scratch");
+        write(renamed.filePath("before"), "scratch");
+        const auto outside = dir.filePath("outside");
+        QVERIFY(QDir().mkdir(outside));
+        write(outside + "/new.mkv", "keep");
+        QVERIFY(QFile::link(outside, take + "/.hevc-AbCdEf"));
+        for (const auto folder : {".hevc-Aaaaaa", ".hevc-Bbbbbb", ".hevc-Cccccc", ".hevc-unrelated"}) {
+            const auto path = take + "/" + folder;
+            QVERIFY(QDir().mkdir(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+            write(path + "/new.mkv", "keep");
+            if (QString(folder) != ".hevc-Aaaaaa") write(path + "/before", "keep");
+        }
+        QVERIFY(QFile::link(outside + "/new.mkv", take + "/.hevc-Aaaaaa/before"));
+        write(take + "/.hevc-Bbbbbb/.notes", "keep");
+        const auto shared = take + "/.hevc-Cccccc";
+        QVERIFY(QFile::setPermissions(shared, QFile::permissions(shared) | QFile::WriteGroup));
+
+        SessionRecorder recovery;
+        QVERIFY(recovery.recover(dir.path()));
+        // Recovery stays attached to the adopted directory even when the user moves it.
+        const auto moved = dir.filePath("moved");
+        QVERIFY(QDir().rename(take, moved));
+        QTRY_VERIFY(!recovery.busy());
+        QCOMPARE(recovery.status()["state"].toString(), "saved");
+        QCOMPARE(QFileInfo(moved + "/camera.mkv").size(), bytes);
+        QVERIFY(!QFileInfo::exists(moved + "/" + QFileInfo(work.path()).fileName()));
+        QVERIFY(!QFileInfo::exists(moved + "/" + QFileInfo(renamed.path()).fileName()));
+        QVERIFY(QFileInfo(moved + "/.hevc-AbCdEf").isSymLink());
+        QVERIFY(QFileInfo(moved + "/.hevc-Aaaaaa/before").isSymLink());
+        QVERIFY(QFileInfo::exists(outside + "/new.mkv"));
+        for (const auto folder : {".hevc-Aaaaaa", ".hevc-Bbbbbb", ".hevc-Cccccc", ".hevc-unrelated"})
+            QVERIFY(QFileInfo::exists(moved + "/" + folder + "/new.mkv"));
+    }
+    void recoveryUsesTheExactTranscodeFolder() {
+        QTemporaryDir dir;
+        const auto take = dir.filePath("take-interrupted");
+        createInterruptedTake(take, R"({"schemaVersion":1,"state":"transcoding","transcodeFolder":".hevc-XyZ123","sources":[{"id":"camera","type":"camera","kind":"Video","file":"camera.mkv","firstMonotonicUs":1000000}]})");
+        QProcess encoder;
+        encoder.start("ffmpeg", {"-v","error","-f","lavfi","-i","testsrc2=size=64x64:rate=10",
+            "-t","0.5","-c:v","libx264",take + "/camera.mkv"});
+        QVERIFY(encoder.waitForFinished(5000)); QCOMPARE(encoder.exitCode(), 0);
+        for (const auto name : {".hevc-XyZ123", ".hevc-backup"}) {
+            const auto path = take + "/" + name;
+            QVERIFY(QDir().mkdir(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+            write(path + "/new.mkv", "original");
+            write(path + "/before", "timestamps");
+        }
+        SessionRecorder session;
+        QVERIFY(session.recover(dir.path()));
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(session.status()["state"].toString(), "saved");
+        QVERIFY(!QFileInfo::exists(take + "/.hevc-XyZ123"));
+        QVERIFY(QFileInfo::exists(take + "/.hevc-backup/new.mkv"));
+        QVERIFY(!session.status()["session"].toMap().contains("transcodeFolder"));
+    }
+    void failedRecoveryKeepsPartialConversion() {
+        QTemporaryDir dir;
+        const auto take = dir.filePath("take-interrupted");
+        createInterruptedTake(take, R"({"schemaVersion":1,"state":"transcoding","sources":[{"id":"camera","kind":"Video","type":"camera","state":"transcoding","file":"camera.mkv"}]})");
+        QTemporaryDir work(take + "/.hevc-XXXXXX");
+        QVERIFY(work.isValid());
+        write(work.filePath("new.mkv"), "only surviving copy");
+        write(work.filePath("before"), "timestamps");
+        SessionRecorder recovery;
+        QVERIFY(recovery.recover(dir.path()));
+        QTRY_VERIFY(!recovery.busy());
+        QCOMPARE(recovery.status()["state"].toString(), "error");
+        QVERIFY(QFileInfo::exists(work.filePath("new.mkv")));
+    }
     void recoverySkipsUntrustedTakes_data() {
         QTest::addColumn<QString>("untrustedEntry");
         QTest::newRow("take link") << QString("take");
@@ -1381,6 +1466,9 @@ os.execvp('ffmpeg',['ffmpeg']+args)
         session.stop(scenario == "incomplete" ? "Interrupted" : "");
         if (scenario == "cancel" || scenario == "quit") {
             QTRY_COMPARE_WITH_TIMEOUT(session.status()["state"].toString(), "transcoding", 5000);
+            const auto folder = session.status()["session"].toMap()["transcodeFolder"].toString();
+            QVERIFY(folder.startsWith(".hevc-"));
+            QVERIFY(QDir(session.status()["output"].toString()).exists(folder));
             if (scenario == "quit") session.shutdown(); else session.stop();
         }
         QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 15000);
@@ -1398,6 +1486,7 @@ os.execvp('ffmpeg',['ffmpeg']+args)
         QVERIFY(!output.isEmpty());
         const auto probe = source["probe"].toObject();
         QCOMPARE(probe["format"].toObject()["size"].toString().toLongLong(), output.size());
+        QVERIFY(!manifest.contains("transcodeFolder"));
         const bool converted = scenario == "success" || scenario == "multiple" || scenario == "gpu";
         if (converted) {
             QVERIFY2(output.size() < QFileInfo(fixture).size(), qPrintable(manifest["warning"].toString()));

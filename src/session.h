@@ -99,6 +99,7 @@ private:
     QByteArray m_audioLines[2], m_audioLog[2];
     QJsonObject m_settings, m_manifest;
     int m_recoveryDirectory = -1;
+    bool m_recoveringConversion = false;
     QString m_directory, m_state = "idle", m_error, m_warning;
     // Warnings are kept per topic so one cannot erase another; warning() joins them for display.
     QString m_interruptionWarning, m_monitorWarning, m_timingWarning;

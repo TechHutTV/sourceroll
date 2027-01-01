@@ -91,6 +91,7 @@ void CameraTranscode::start(const QString &file, const QString &mode, const QJso
     if (encoder == Encoder::None) return finish(tr("No working H.265 hardware encoder was found."));
     m_work = std::make_unique<QTemporaryDir>(QFileInfo(file).absolutePath() + "/.hevc-XXXXXX");
     if (!m_work->isValid()) return finish(tr("Could not create a temporary folder."));
+    emit workCreated(QFileInfo(m_work->path()).fileName());
     QStringList args{"-nostdin", "-n", "-v", "error", "-xerror", "-progress", "pipe:1"};
     args << CameraEncoding::device(encoder) << "-i" << file << "-map" << "0:v:0"
          << CameraEncoding::options(encoder, mode.endsWith(":mjpeg"))
